@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pipeline } = require('node:stream');
 const { createGzip } = require('node:zlib');
 const { Server } = require('socket.io');
+const { attachControls } = require('./viewer-controls');
 const { WorldView } = require('prismarine-viewer/viewer/lib/worldView');
 
 const LIVE = '/viewer/live/';
@@ -13,14 +14,27 @@ const assetRoot = path.join(path.dirname(require.resolve('prismarine-viewer')), 
 const bundle = fs.readFileSync(path.join(assetRoot, 'index.js'), 'utf8');
 const upstreamSocket = 'path:window.location.pathname+"socket.io"';
 const upstreamLoop = '!function t(){window.requestAnimationFrame(t),h&&h.update(),u.update(),l.render(u.scene,u.camera)}()';
-if (!bundle.includes(upstreamSocket) || !bundle.includes(upstreamLoop)) {
+const hudAnchor = 'let s=!0;const l=new THREE.WebGLRenderer;';
+if (![upstreamSocket, upstreamLoop, hudAnchor].every(anchor => bundle.includes(anchor))) {
   throw new Error('Prismarine Viewer berubah. Periksa adaptasi browser BotMC.');
 }
 const browser = bundle
   .replace(upstreamSocket, upstreamSocket + ',query:{bot:new URLSearchParams(location.search).get("bot")},reconnection:false')
   .replace(upstreamLoop, 'let nextFrame=0;!function t(now=0){window.requestAnimationFrame(t);if(now+0.8<nextFrame)return;nextFrame=Math.max(nextFrame+1000/30,now);h&&h.update();u.update();l.render(u.scene,u.camera)}()')
-  .replace('let s=!0;const l=new THREE.WebGLRenderer;', 'o.on("connect_error",()=>document.querySelector("#viewer-status").textContent="Viewer tidak tersedia. Kembali atau muat ulang.");o.on("disconnect",()=>document.querySelector("#viewer-status").textContent="Siaran terputus. Muat ulang untuk menyambung.");o.once("loadChunk",()=>document.querySelector("#viewer-status").textContent="");let s=!0;const l=new THREE.WebGLRenderer;')
+  .replace(hudAnchor, 'window.attachBotHud(o);o.on("connect_error",()=>document.querySelector("#viewer-status").textContent="Viewer tidak tersedia. Kembali atau muat ulang.");o.on("disconnect",()=>document.querySelector("#viewer-status").textContent="Siaran terputus. Muat ulang untuk menyambung.");o.once("loadChunk",()=>document.querySelector("#viewer-status").textContent="");let s=!0;const l=new THREE.WebGLRenderer;')
   .replace('l.setPixelRatio(window.devicePixelRatio||1)', 'l.setPixelRatio(Math.min(window.devicePixelRatio||1,1.5))');
+
+const icons = new Map();
+function itemIcon(version, name) {
+  const key = version + '/' + name;
+  if (!icons.has(key)) {
+    const asset = ['items', 'blocks']
+      .map(folder => 'textures/' + version + '/' + folder + '/' + name + '.png')
+      .find(file => fs.existsSync(path.join(assetRoot, file)));
+    icons.set(key, asset || null);
+  }
+  return icons.get(key);
+}
 
 const ready = (inst) => !!inst?.session?.bot?.entity && inst.session.booted && !inst.session.dead;
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, ch => (
@@ -42,7 +56,18 @@ function createViewer({ manager, members }) {
     const inst = manager.get(name);
     const live = allowed(actor, inst) && ready(inst);
     const content = live
-      ? '<header><a href="/viewer">‹ Pilih bot</a><strong>' + escapeHtml(inst.name) + '</strong><span id="viewer-status" role="status">Memuat dunia…</span></header><script src="index.js" defer></script>'
+      ? '<header class="viewer-top"><a href="/viewer">‹ Pilih bot</a><strong>' + escapeHtml(inst.name) + '</strong><span id="viewer-status" role="status">Memuat dunia…</span>' +
+        '<button id="control-toggle" type="button" disabled>Ambil kontrol</button></header>' +
+        '<div id="control-look" aria-hidden="true"></div><div id="control-crosshair" aria-hidden="true"></div>' +
+        '<div id="control-stick" aria-hidden="true"><span></span></div>' +
+        '<div class="touch-actions" aria-label="Kontrol sentuh">' +
+        '<button type="button" data-hud-action="Space">Lompat</button><button type="button" data-hud-action="ShiftLeft">Jongkok</button>' +
+        '<button type="button" data-hud-action="ControlLeft">Sprint</button><button type="button" data-hud-action="use">Pakai</button>' +
+        '<button type="button" data-hud-action="primary">Serang</button></div>' +
+        '<section class="viewer-hud" aria-label="Inventori cepat"><div class="hud-readouts">' +
+        '<span id="control-health"></span><span id="control-item"></span><span id="control-food"></span></div>' +
+        '<div id="control-hotbar" role="group" aria-label="Sembilan slot hotbar"></div></section>' +
+        '<script src="viewer-hud.js" defer></script><script src="index.js" defer></script>'
       : '<main><a href="' + back + '">‹ Dashboard</a><h1>Prismarine Viewer</h1><p>Lihat dunia dari sudut pandang bot.</p>' +
         (bots.length ? '<ul>' + bots.join('') + '</ul>' : '<p>Belum ada bot.</p>') + '</main>';
 
@@ -52,12 +77,16 @@ function createViewer({ manager, members }) {
       'header{position:fixed;z-index:1;top:1rem;left:1rem;right:1rem;display:flex;gap:1rem;align-items:center;flex-wrap:wrap;pointer-events:none}' +
       'header>*{padding:.58rem .85rem;border-radius:.65rem;background:#101725e8}header a{pointer-events:auto}#viewer-status:empty{display:none}' +
       'main{max-width:34rem;margin:10vh auto;padding:1.5rem}a{color:#bcd9ff}ul{padding-left:1.2rem}li{padding:.55rem 0}' +
-      '</style><body>' + content + '</body></html>';
+      '</style>' + (live ? '<link rel="stylesheet" href="viewer-hud.css">' : '') + '<body>' + content + '</body></html>';
   }
 
   function serveAsset(req, res, name, headers) {
     const type = name.endsWith('.js') ? 'text/javascript; charset=utf-8'
       : name.endsWith('.json') ? 'application/json' : 'image/png';
+    if (name === 'viewer-hud.js' || name === 'viewer-hud.css') {
+      res.writeHead(200, headers({ 'Content-Type': name.endsWith('.css') ? 'text/css; charset=utf-8' : type }));
+      return res.end(fs.readFileSync(path.join(__dirname, '../public', name)));
+    }
     if (name === 'index.js') {
       res.writeHead(200, headers({ 'Content-Type': type }));
       return res.end(browser);
@@ -94,7 +123,7 @@ function createViewer({ manager, members }) {
 
   function attach(server, actorOf, validOrigin) {
     const io = new Server(server, {
-      path: LIVE + 'socket.io', serveClient: false,
+      path: LIVE + 'socket.io', serveClient: false, maxHttpBufferSize: 4096,
       allowRequest: (req, callback) => callback(null, !!actorOf(req) && validOrigin(req)),
     });
     io.use((socket, next) => {
@@ -114,7 +143,7 @@ function createViewer({ manager, members }) {
       active = socket;
       const session = inst.session;
       const bot = session.bot;
-      // Send-only transport for the upstream WorldView.
+      // WorldView streams only. Manual inputs use separate validated events.
       const emitter = { on() {}, emit: (event, data) => {
         if (socket.connected) socket.emit(event, data);
       } };
@@ -134,15 +163,18 @@ function createViewer({ manager, members }) {
         bot.removeListener('move', onMove);
         bot.removeListener('end', close);
         bot.removeListener('respawn', close);
+        bot.removeListener('death', close);
         view.removeListenersFromBot(bot);
         if (active === socket) active = null;
       });
       socket.emit('version', bot.version);
+      attachControls(socket, session, valid, itemIcon);
       socket.emit('position', { pos: bot.entity.position, yaw: bot.entity.yaw, pitch: bot.entity.pitch });
       view.listenToBot(bot);
       bot.on('move', onMove);
       bot.once('end', close);
       bot.once('respawn', close);
+      bot.once('death', close);
       view.init(bot.entity.position).catch(close);
     });
   }
