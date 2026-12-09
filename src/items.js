@@ -55,7 +55,8 @@ function itemInfo(item) {
       for (const c of item.components) comp[c.type] = simplify(c.data);
       if (comp.custom_name !== undefined) title = clean(comp.custom_name);
       if (Array.isArray(comp.lore)) lore = comp.lore.map(clean).filter(Boolean);
-      if (comp.custom_model_data !== undefined) cmd = Number(comp.custom_model_data) || 0;
+      const data = comp.custom_model_data ?? comp['minecraft:custom_model_data'];
+      if (data != null) cmd = Number(data.floats?.[0] ?? data.value ?? data);
     }
   } catch (_) {}
   const base = item.displayName || item.name;

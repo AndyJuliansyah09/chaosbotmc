@@ -1,5 +1,26 @@
 'use strict';
 
+const minecraftSkinImages = new Map();
+function drawMinecraftHead(canvas, url, onError) {
+  if (!minecraftSkinImages.has(url)) {
+    const image = new Image();
+    image.referrerPolicy = 'no-referrer';
+    const ready = new Promise((resolve, reject) => {
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+    });
+    if (minecraftSkinImages.size >= 128) minecraftSkinImages.delete(minecraftSkinImages.keys().next().value);
+    minecraftSkinImages.set(url, ready);
+    image.src = url;
+  }
+  minecraftSkinImages.get(url).then(image => {
+    const ctx = canvas.getContext('2d');
+    const scale = image.width / 64;
+    ctx.imageSmoothingEnabled = false;
+    for (const x of [8, 40]) ctx.drawImage(image, x * scale, 8 * scale, 8 * scale, 8 * scale, 0, 0, canvas.width, canvas.height);
+  }).catch(onError);
+}
+
 const mountMinimap = (() => {
   const atlas = new Image();
   atlas.src = '/assets/terrain-atlas.png';
@@ -37,7 +58,7 @@ const mountMinimap = (() => {
     const markers = append(frame, 'div', '');
     markers.className = 'map-markers';
     const heads = new Map();
-    const addHead = (player, x, z, span, self) => {
+    const addHead = (player, x, z, span, self, skin) => {
       if (x < 0 || z < 0 || x >= span || z >= span) return;
       const marker = append(markers, 'span', '');
       marker.className = 'map-head' + (self ? ' map-head-self' : '');
@@ -46,10 +67,18 @@ const mountMinimap = (() => {
       marker.title = self ? player + ' (bot)' : player;
       marker.setAttribute('role', 'img');
       marker.setAttribute('aria-label', marker.title);
+      marker.dataset.player = player;
+      append(marker, 'small', marker.title).className = 'map-player-label';
       const fallback = append(marker, 'b', player[0]?.toUpperCase() || '?');
       fallback.setAttribute('aria-hidden', 'true');
       if (!/^[A-Za-z0-9_]{1,16}$/.test(player)) return;
       if (heads.get(player) === false) return;
+      if (skin) {
+        const head = append(marker, 'canvas', '');
+        head.width = head.height = 32;
+        drawMinecraftHead(head, skin, () => head.remove());
+        return;
+      }
       const img = append(marker, 'img', '');
       img.alt = '';
       img.referrerPolicy = 'no-referrer';
@@ -81,8 +110,16 @@ const mountMinimap = (() => {
       paint();
     });
     let viewCenter = null, viewport, drag, panFrame;
+    let highlightName;
+    function highlight(name) {
+      highlightName = name;
+      for (const marker of markers.children) marker.classList.toggle('map-head-focused', marker.dataset.player === name);
+    }
     frame.addEventListener('pointerdown', event => {
-      if (event.pointerType !== 'mouse' || event.button !== 0 || !state.zoom || event.target.closest('button')) return;
+      if (event.button !== 0 || event.target.closest('button')) return;
+      const marker = event.target.closest('.map-head');
+      if (marker) highlight(marker.dataset.player);
+      if (!state.zoom) return;
       event.preventDefault();
       const blocksPerPixel = viewport.span / frame.getBoundingClientRect().width;
       drag = {id:event.pointerId, x:event.clientX, y:event.clientY, blocksPerPixel, center:viewport.center};
@@ -95,7 +132,11 @@ const mountMinimap = (() => {
         x: drag.center.x - (event.clientX - drag.x) * drag.blocksPerPixel,
         z: drag.center.z - (event.clientY - drag.y) * drag.blocksPerPixel,
       };
-      if (!panFrame) panFrame = requestAnimationFrame(() => { panFrame = null; paint(); });
+      if (!panFrame) panFrame = requestAnimationFrame(() => {
+        panFrame = null;
+        paint();
+        highlight(document.elementFromPoint(event.clientX, event.clientY)?.closest('.map-head')?.dataset.player);
+      });
     });
     frame.addEventListener('lostpointercapture', () => {
       drag = null;
@@ -173,8 +214,9 @@ const mountMinimap = (() => {
       }
       const ux = x => x-x0-dx, uz = z => z-z0-dz;
       markers.replaceChildren();
-      for (const player of data.players) addHead(player.name, ux(player.x), uz(player.z), span, false);
-      addHead(data.botName || name, ux(data.center.x), uz(data.center.z), span, true);
+      for (const player of data.players) addHead(player.name, ux(player.x), uz(player.z), span, false, player.skin);
+      addHead(data.botName || name, ux(data.center.x), uz(data.center.z), span, true, data.botSkin);
+      highlight(highlightName);
       canvas.setAttribute('aria-label', 'Peta ' + (data.botName || name) + ', ' + data.players.length + ' pemain terdeteksi; utara di atas');
       const unit = span/440;
       for (const p of state.points) {

@@ -73,10 +73,11 @@ h2, h3 { margin-top: 0 }
       <label id="ownerField" hidden>Pemilik <input name="owner" placeholder="628123456789@c.us"></label>
       <!-- /admin-only -->
       <label>Nama bot <input name="name" required pattern="[A-Za-z0-9_\-]{1,24}"></label>
-      <label>Username Minecraft offline <input name="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" autocomplete="off"></label>
-      <!-- admin-only -->
-      <label for="minecraftServerPassword">Password server Minecraft (opsional) <input id="minecraftServerPassword" name="password" type="password" autocomplete="new-password" maxlength="128"></label>
-      <!-- /admin-only -->
+      <label>Tipe akun <select name="auth"><option value="offline">Offline</option><option value="microsoft">Microsoft</option></select></label>
+      <label id="offlineUsername">Username Minecraft Offline <input name="username" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" autocomplete="off" placeholder="Default: nama bot"></label>
+      <label for="minecraftServerPassword">Password /login server (opsional) <input id="minecraftServerPassword" name="password" type="password" autocomplete="new-password" maxlength="128"></label>
+      <small id="microsoftHelp" hidden>Setelah bot ditambahkan, pilih Sambungkan dan masukkan kode di situs Microsoft.</small>
+      <label><input name="temporary" type="checkbox"> LocalBot sementara</label>
       <button class="primary">Tambah bot</button>
     </form></details>
   </section>
@@ -85,9 +86,10 @@ h2, h3 { margin-top: 0 }
     <div id="chatMessages" class="member-messages" aria-label="Riwayat chat" tabindex="0"></div>
     <form id="chatForm" class="member-composer">
       <label for="chatText" class="sr-only">Pesan chat</label>
-      <input id="chatText" name="text" maxlength="250" placeholder="Tulis pesan Minecraft…" required>
+      <input id="chatText" name="text" maxlength="250" placeholder="Tulis pesan atau /command…" required>
       <button class="primary">Kirim</button>
     </form>
+    <p id="chatFeedback" role="status"></p>
   </section>
   <section id="utilityPanel" hidden>
     <div class="list-heading"><h2>Utility</h2><a class="btn" id="utilityHd" href="/viewer">Prismarine Viewer</a></div>
@@ -106,7 +108,6 @@ h2, h3 { margin-top: 0 }
     <button type="button" id="profileLogout">Keluar</button>
   </section>
   <section id="botList">
-    <p id="botAccessHint" hidden>Untuk menambah bot, minta link <strong>b!webme</strong> lewat WhatsApp.</p>
     <div class="list-heading"><h2>Daftar bot</h2><button id="refresh">Segarkan</button></div>
     <div id="bots"></div>
   </section>
@@ -140,7 +141,8 @@ h2, h3 { margin-top: 0 }
   </a>
 </nav>
 <script src="/assets/home.js"></script>
-<script src="/assets/minimap.js?v=3"></script>
+<script src="/assets/minecraft-chat.js?v=3"></script>
+<script src="/assets/minimap.js?v=4"></script>
 <script>
 const byId = (id) => document.getElementById(id);
 const formData = (form) => Object.fromEntries(new FormData(form));
@@ -187,7 +189,7 @@ async function selectBot(name) {
 }
 
 const connected = new Set(['lobby', 'survival', 'fishing', 'manual']);
-const stateLabels = { lobby:'Di lobi', survival:'Online', fishing:'Memancing', manual:'Kontrol manual', connecting:'Menghubungkan', reconnecting:'Menghubungkan ulang', stopped:'Berhenti', banned:'Diblokir server' };
+const stateLabels = { microsoft:'Menunggu login Microsoft', lobby:'Di lobi', survival:'Online', fishing:'Memancing', manual:'Kontrol manual', connecting:'Menghubungkan', reconnecting:'Menghubungkan ulang', stopped:'Berhenti', banned:'Diblokir server' };
 function addMeter(parent, label, value, kind) {
   const row = append(parent, 'div', '');
   row.className = 'bot-meter ' + kind;
@@ -217,8 +219,16 @@ function renderEquipment(card, panel, name) {
   for (const [i, slot] of ['Helm', 'Dada', 'Celana', 'Sepatu'].entries()) {
     const box = append(slots, 'div', '');
     append(box, 'small', slot);
-    append(box, 'span', panel.armor[i] || '—');
-    box.title = panel.armor[i] || slot + ' kosong';
+    const item = panel.armor[i];
+    const label = append(box, 'span', item?.name || '—');
+    box.title = item ? [item.name, ...item.ench].join(' · ') : slot + ' kosong';
+    if (item?.icon) {
+      const icon = append(box, 'img', '');
+      icon.className = 'armor-icon';
+      icon.alt = item.name;
+      icon.onload = () => { label.hidden = true; };
+      icon.src = item.icon;
+    }
   }
   const skin = append(top, 'div', '');
   skin.className = 'bot-skin';
@@ -231,7 +241,18 @@ function renderEquipment(card, panel, name) {
     image.loading = 'lazy';
     image.referrerPolicy = 'no-referrer';
     image.onerror = () => image.replaceWith(document.createTextNode('—'));
-    image.src = 'https://minotar.net/helm/' + encodeURIComponent(panel.skin) + '/48';
+    if (panel.skinTexture) {
+      image.hidden = true;
+      const canvas = append(skin, 'canvas', '');
+      canvas.width = canvas.height = 48;
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', image.alt);
+      drawMinecraftHead(canvas, panel.skinTexture, () => {
+        canvas.remove();
+        image.hidden = false;
+        image.src = 'https://minotar.net/helm/' + encodeURIComponent(panel.skin) + '/48';
+      });
+    } else image.src = 'https://minotar.net/helm/' + encodeURIComponent(panel.skin) + '/48';
   } else append(skin, 'span', '—');
   const radar = append(side, 'div', '');
   radar.className = 'bot-radar';
@@ -274,7 +295,7 @@ async function loadChat() {
     const row = append(output, 'div', '');
     row.className = message.me ? 'chat-entry own' : 'chat-entry';
     append(row, 'time', new Date(message.ts).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }));
-    append(row, 'span', message.text);
+    renderMinecraftChat(append(row, 'span', ''), message);
   }
   if (atEnd) output.scrollTop = output.scrollHeight;
 }
@@ -301,7 +322,7 @@ async function refresh() {
     else tab.removeAttribute('aria-current');
   }
   byId('botList').hidden = !showBots;
-  byId('botAccessHint').hidden = memberView !== 'bots' || alt;
+
   byId('chatPanel').hidden = memberView !== 'chat';
   byId('utilityPanel').hidden = memberView !== 'utility';
   byId('profilePanel').hidden = memberView !== 'profile';
@@ -310,7 +331,7 @@ async function refresh() {
     const activeChatBot = data.bots.find((bot) => bot.name === byId('chatBot').value);
     const canSend = activeChatBot && connected.has(activeChatBot.state);
     byId('chatText').disabled = !canSend;
-    byId('chatForm').querySelector('button').disabled = !canSend;
+    byId('chatForm').querySelector('button').disabled = !canSend || byId('chatForm').ariaBusy === 'true';
     await loadChat();
   }
   if (memberView === 'utility') {
@@ -332,7 +353,7 @@ async function refresh() {
   byId('main').hidden = false;
   if (admin) byId('admin').hidden = false;
   byId('adminHome').hidden = !admin;
-  byId('add').hidden = !admin && (memberView !== 'bots' || !alt);
+  byId('add').hidden = !showBots;
   if (admin) byId('ownerField').hidden = false;
   byId('quota').textContent = 'Kuota tiap member ' + data.maxPerMember + ' bot · Batas total ' + data.maxBots + ' bot';
   const accounts = byId('accounts');
@@ -351,13 +372,13 @@ async function refresh() {
     catch (error) { feedback(error.message); }
     return;
   }
-  const signature = JSON.stringify(data.bots.map(({ name, state, fishing, owner, auth, username, health, food, panel, caught, lastError }) => [name, state, fishing, owner, auth, username, health, food, panel, caught, lastError]));
+  const signature = JSON.stringify(data.bots.map(({ name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode }) => [name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode]));
   if (signature === lastBots) return;
   lastBots = signature;
   const bots = byId('bots');
   bots.replaceChildren();
   if (!data.bots.length) {
-    const empty = append(bots, 'p', alt ? 'Belum ada bot. Tambahkan bot dari menu Bot Saya.' : 'Belum ada bot di akun Anda.');
+    const empty = append(bots, 'p', 'Belum ada bot. Gunakan Tambah bot untuk memulai.');
     empty.className = 'member-empty';
   }
   for (const bot of data.bots) {
@@ -371,7 +392,7 @@ async function refresh() {
     const status = append(head, 'span', stateLabels[bot.state] || bot.state);
     status.className = 'bot-state';
     status.dataset.online = String(connected.has(bot.state));
-    append(left, 'p', [bot.auth === 'offline' ? 'Offline' : 'Login lama dinonaktifkan', hasPanel && bot.name !== bot.panel.skin ? bot.name : !hasPanel ? bot.username : null, bot.owner].filter(Boolean).join(' · '));
+    append(left, 'p', [bot.auth === 'offline' ? 'Offline' : bot.auth === 'microsoft' ? 'Microsoft' : 'Login lama dinonaktifkan', hasPanel && bot.name !== bot.panel.skin ? bot.name : !hasPanel ? bot.username : null, bot.owner].filter(Boolean).join(' · '));
     const controls = hasPanel ? append(left, 'div', '') : left;
     if (hasPanel) {
       addMeter(left, 'Darah', bot.health, 'health');
@@ -387,8 +408,27 @@ async function refresh() {
     }
     const actions = append(controls, 'div', '');
     actions.className = 'actions';
-    const active = connected.has(bot.state) || ['connecting','reconnecting'].includes(bot.state);
-    const choices = active ? [['stop', 'Jeda'], ['restart', 'Restart']] : bot.auth === 'offline' ? [['start', 'Sambungkan']] : [];
+    const remove = append(actions, 'button', 'Hapus bot');
+    remove.type = 'button';
+    remove.onclick = async () => {
+      if (!confirm('Hapus bot ' + bot.name + '?')) return;
+      remove.disabled = true;
+      try {
+        await api('/api/member/delete', { name: bot.name });
+        feedback('Bot ' + bot.name + ' dihapus.');
+        await refresh();
+      } catch (error) { feedback(error.message); }
+      finally { remove.disabled = false; }
+    };
+    const active = connected.has(bot.state) || ['connecting','reconnecting','microsoft'].includes(bot.state);
+    if (bot.deviceCode) {
+      const link = append(actions, 'a', 'Login Microsoft');
+      link.href = bot.deviceCode.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      append(actions, 'code', bot.deviceCode.code);
+    }
+    const choices = active ? [['stop', 'Jeda'], ['restart', 'Restart']] : bot.auth !== 'disabled' ? [['start', 'Sambungkan']] : [];
     if (active) choices.push([bot.fishing ? 'fish-off' : 'fish-on', bot.fishing ? 'Jeda pancing' : 'Mulai pancing']);
     for (const [action, label] of choices) {
       const button = append(actions, 'button', label);
@@ -421,15 +461,31 @@ function submit(id, handle) {
     const form = event.currentTarget;
     const button = form.querySelector('button');
     button.disabled = true;
+    form.ariaBusy = 'true';
     try { await handle(form); }
-    catch (error) { feedback(error.message); }
-    finally { button.disabled = false; }
+    catch (error) {
+      if (id === 'chatForm') byId('chatFeedback').textContent = error.message;
+      else feedback(error.message);
+    } finally {
+      form.ariaBusy = 'false';
+      button.disabled = id === 'chatForm' && byId('chatText').disabled;
+    }
   });
 }
 
+function updateBotAuth() {
+  const form = byId('addForm');
+  const microsoft = form.elements.auth.value === 'microsoft';
+  byId('offlineUsername').hidden = microsoft;
+  form.elements.username.disabled = microsoft;
+  byId('microsoftHelp').hidden = !microsoft;
+}
+byId('addForm').elements.auth.onchange = updateBotAuth;
+if (location.hash === '#add') byId('add').querySelector('details').open = true;
 submit('addForm', async (form) => {
   const data = await api('/api/member/add', formData(form));
   form.reset();
+  updateBotAuth();
   feedback('Bot ' + data.name + ' ditambahkan. Pilih sambungkan pada kartu bot.');
   await refresh();
 });
@@ -466,13 +522,14 @@ byId('chatBot').onchange = () => {
 submit('chatForm', async (form) => {
   const bot = byId('chatBot').value;
   const text = form.elements.text.value;
+  byId('chatFeedback').textContent = '';
   await api('/api/member/chat', { bot, text });
   if (bot === byId('chatBot').value && form.elements.text.value === text) form.elements.text.value = '';
   feedback('');
   await loadChat();
 });
 refresh().then(() => {
-  const timer = setInterval(() => refresh().catch((error) => { clearInterval(timer); feedback(error.message); }), 5000);
+  setInterval(() => refresh().catch((error) => feedback(error.message)), 5000);
 }).catch((error) => feedback(error.message));
 </script>
 </html>

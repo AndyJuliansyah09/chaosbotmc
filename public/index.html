@@ -65,6 +65,7 @@ tr.sel td{background:var(--card2)}tr.clk{cursor:pointer}tr.clk:hover td{backgrou
   <span id="sys"></span>
   <a class="btn" href="/viewer">Prismarine Viewer</a>
   <a href="/member">Kelola member</a>
+  <a href="/member#add">Tambah bot</a>
   <button id="logout">Keluar</button>
 </header>
 <nav id="nav"></nav>
@@ -95,6 +96,7 @@ tr.sel td{background:var(--card2)}tr.clk{cursor:pointer}tr.clk:hover td{backgrou
     <div class="card" style="margin-top:12px"><b>Notifikasi</b><div class="small mut" id="nfInfo"></div><div class="row"><button id="nfTest">Kirim tes</button></div></div></section>
 </main>
 <div id="toast"></div>
+<script src="/assets/minecraft-chat.js?v=3"></script>
 <script>
 'use strict';
 const $=(s,r=document)=>r.querySelector(s);
@@ -249,7 +251,11 @@ function renderTab(){
 }
 
 const chatBox=()=>$('#chatBox');
-function chatLine(c){return h('div',{class:c.me?'me':''},h('span',{class:'tm'},tm(c.ts)),c.me?'» ':'',c.text)}
+function chatLine(c){
+  const content=h('span',{});
+  renderMinecraftChat(content,c);
+  return h('div',{class:c.me?'me':''},h('span',{class:'tm'},tm(c.ts)),c.me?'» ':'',content);
+}
 function renderChat(){const b=chatBox(),stick=b.scrollTop+b.clientHeight>=b.scrollHeight-30;b.replaceChildren(...(S.chat[S.cur]||[]).map(chatLine));if(stick||!b.dataset.init){b.scrollTop=b.scrollHeight;b.dataset.init=1}}
 function sendChat(){const i=$('#chatIn'),t=i.value.trim();if(!t)return;api('/api/chat',{bot:S.cur,text:t}).then(r=>{if(r&&r.ok)i.value='';else if(r)toast(r.error||'Gagal')})}
 
@@ -284,7 +290,7 @@ function connect(){
   es.onerror=()=>{$('#conn').textContent='putus, mencoba lagi…';$('#conn').style.color='var(--warn)'};
   es.addEventListener('init',e=>{const d=JSON.parse(e.data);Object.assign(S,{bots:d.bots,players:d.players,tab:d.tab,chat:d.chat,events:d.events,wl:d.wl,notify:d.notify});if(!S.cur||!S.bots.some(b=>b.name===S.cur))S.cur=S.bots[0]&&S.bots[0].name;sys(d.sys);selRender();render();loadLogs()});
   es.addEventListener('event',e=>{const ev=JSON.parse(e.data);
-    if(ev.type==='chat'||ev.type==='sent'){const a=S.chat[ev.bot]||(S.chat[ev.bot]=[]);a.push({ts:ev.ts,text:ev.text,me:ev.type==='sent'});if(a.length>200)a.shift();if(view==='chat'&&ev.bot===S.cur)renderChat();return}
+    if(ev.type==='chat'||ev.type==='sent'){const a=S.chat[ev.bot]||(S.chat[ev.bot]=[]);a.push({ts:ev.ts,text:ev.text,styled:ev.styled,me:ev.type==='sent'});if(a.length>200)a.shift();if(view==='chat'&&ev.bot===S.cur)renderChat();return}
     S.events.push(ev);if(S.events.length>400)S.events.shift();
     if(GRIEF.has(ev.type)&&view!=='grief'){unseen++;buildNav()}
     if(ev.alert&&(GRIEF.has(ev.type)||ev.type==='enter')){const dd=desc(ev);toast(`${dd.i} ${dd.actor?dd.actor+': ':''}${dd.t}`)}

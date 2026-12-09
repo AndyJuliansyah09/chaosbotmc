@@ -61,7 +61,7 @@ class BotInstance {
     const s = this.session;
     const b = s && s.bot;
     return {
-      name: this.name, username: this.cfg.username, state: this.state, wantRun: this.wantRun,
+      name: this.name, username: b?.username || this.cfg.username, state: this.state, wantRun: this.wantRun,
       mode: this.cfg.mode, modeLabel: MODES[this.cfg.mode].label,
       vd: this.viewDistance(), effVd: this.effectiveViewDistance(), maxVd: this.env.limits.maxViewDistance,
       fishing: this.cfg.fishing, fishingOn: !!(s && s.fishingEnabled && !s.manual), watch: this.cfg.watch,
@@ -81,24 +81,26 @@ class BotInstance {
 
   emitEvent(ev) { ev.bot = this.name; this.store.logEvent(ev); }
 
-  chat(text) {
-    const e = { ts: Date.now(), text: String(text).slice(0, 400) };
+  chat(text, styled) {
+    const visibleText = String(text ?? '').slice(0, 400);
+    if (!visibleText.replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu, '')) return;
+    const e = { ts: Date.now(), text: visibleText, styled: styled?.slice(0, 1600) };
     this.chatBuf.push(e);
     if (this.chatBuf.length > 200) this.chatBuf.shift();
-    this.emitEvent({ type: 'chat', text: e.text, ts: e.ts });
+    this.emitEvent({ type: 'chat', ...e });
   }
 
   sendChat(text) {
     const b = this.session && this.session.bot;
-    if (!b || ['connecting', 'reconnecting', 'stopped'].includes(this.state)) return { ok: false, error: 'bot belum terhubung' };
+    if (!b?.entity || this.session.dead || !['lobby', 'survival', 'fishing', 'manual'].includes(this.state)) return { ok: false, error: 'bot belum terhubung' };
     text = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 250);
     if (!text) return { ok: false, error: 'pesan kosong' };
     const t = Date.now();
     if (t - this.lastChatSend < 800) return { ok: false, error: 'terlalu cepat' };
     this.lastChatSend = t;
-    try { b.chat(text); } catch (e) { return { ok: false, error: e.message }; }
+    try { b.chat(text); } catch (e) { return { ok: false, error: this.session.redactPassword(e.message) }; }
     // command bisa berisi password -> jangan tampilkan argumennya
-    const shown = text.startsWith('/') ? text.split(' ')[0] + (text.includes(' ') ? ' …' : '') : text;
+    const shown = text.startsWith('/') ? text.split(' ')[0] + (text.includes(' ') ? ' …' : '') : this.session.redactPassword(text);
     const e = { ts: t, text: shown, me: true };
     this.chatBuf.push(e);
     if (this.chatBuf.length > 200) this.chatBuf.shift();
@@ -107,11 +109,13 @@ class BotInstance {
   }
 
   start(delayMs) {
-    if (this.cfg.auth !== 'offline' || this.session) return;
+    if (this.cfg.auth === 'disabled' || this.session) return;
     this.wantRun = true;
+    clearTimeout(this.cleanupTimer);
+    this.cleanupTimer = null;
     clearTimeout(this.reconnectTimer);
     this.setState('connecting');
-    this.reconnectTimer = setTimeout(() => this.connect(), delayMs || 0);
+    this.reconnectTimer = setTimeout(() => { this.reconnectTimer = null; this.connect(); }, delayMs || 0);
   }
 
   connect() {
@@ -126,14 +130,19 @@ class BotInstance {
     const stable = sess.booted && Date.now() - sess.startedAt > 90000;
     sess.destroy(reason);
     this.session = null;
+    this.env.refreshOwn?.();
     this.lastError = String(reason).slice(0, 200);
     this.log('Terputus:', this.lastError);
     this.emitEvent({ type: 'bot', text: 'Terputus: ' + this.lastError, alert: false });
 
-    if (!this.wantRun) return this.setState('stopped');
+    if (!this.wantRun || opts.authFailed) {
+      this.wantRun = false;
+      return this.setState('stopped');
+    }
     if (opts.fatal) {
       this.wantRun = false;
       this.emitEvent({ type: 'bot', text: 'Terdeteksi BAN. Auto-reconnect dihentikan.', alert: true });
+      this.env.scheduleTemporaryCleanup?.(this);
       return this.setState('banned');
     }
     this.attempts = stable ? 0 : this.attempts + 1;
@@ -150,7 +159,9 @@ class BotInstance {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     if (this.session) { this.session.destroy('stop'); this.session = null; }
+    this.env.refreshOwn?.();
     this.setState('stopped');
+    this.env.scheduleTemporaryCleanup?.(this);
   }
 
   restart() {
@@ -187,7 +198,10 @@ class Manager {
   constructor(env) {
     this.env = env;
     this.list = env.cfg.bots.map((b) => new BotInstance(b, env));
-    env.store.setOwn(this.list.map((i) => i.cfg.username));
+    env.refreshOwn = () => this.refreshOwn();
+    this.refreshOwn();
+    env.scheduleTemporaryCleanup = (instance) => this.scheduleTemporaryCleanup(instance);
+    for (const instance of this.list) this.scheduleTemporaryCleanup(instance);
   }
   addBot(data) {
     const cfg = normalizeBot(data, data.name);
@@ -195,9 +209,45 @@ class Manager {
     this.env.cfg.bots.push(cfg);
     try { this.env.saveConfig(); } catch (e) { this.env.cfg.bots.pop(); throw e; }
     this.list.push(instance);
-    this.env.store.setOwn(this.list.map((bot) => bot.cfg.username));
+    this.scheduleTemporaryCleanup(instance);
+    this.refreshOwn();
     return instance;
   }
+  scheduleTemporaryCleanup(instance) {
+    if (!instance.cfg.temporary || instance.cleanupTimer) return;
+    instance.cleanupTimer = setTimeout(() => {
+      instance.cleanupTimer = null;
+      if (instance.wantRun || instance.session || instance.reconnectTimer) return;
+      try { this.removeBot(instance); }
+      catch (error) { instance.log('Gagal menghapus bot sementara:', error.message); this.scheduleTemporaryCleanup(instance); }
+    }, 15 * 60 * 1000);
+    instance.cleanupTimer.unref();
+  }
+
+  removeBot(instance) {
+    const index = this.list.indexOf(instance);
+    if (index < 0) return false;
+    const configs = this.env.cfg.bots;
+    const configIndex = configs.indexOf(instance.cfg);
+    configs.splice(configIndex, 1);
+    try { this.env.saveConfig(); }
+    catch (error) { configs.splice(configIndex, 0, instance.cfg); throw error; }
+    instance.stop();
+    clearTimeout(instance.cleanupTimer);
+    instance.cleanupTimer = null;
+    this.list.splice(index, 1);
+    this.refreshOwn();
+    return true;
+  }
+
+  refreshOwn() {
+    this.env.store.setOwn(this.list.flatMap(bot => {
+      if (bot.cfg.auth === 'offline') return [bot.cfg.username];
+      const profile = bot.session?.profileName;
+      return profile ? [profile] : [];
+    }));
+  }
+
   startAll() {
     let i = 0;
     for (const b of this.list) if (b.cfg.enabled) b.start(i++ * 10000); // jeda agar tidak kena throttle

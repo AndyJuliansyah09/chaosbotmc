@@ -1,6 +1,11 @@
 'use strict';
 // Satu sesi koneksi = satu objek mineflayer. Setelah putus, semuanya dibuang & dibuat baru (anti-leak).
 const mineflayer = require('mineflayer');
+const path = require('node:path');
+const { FILE } = require('./config');
+const tcpDns = require('minecraft-protocol/src/client/tcp_dns');
+const { attachResourceIcons } = require('./resource-icons');
+const { formatMinecraftChat } = require('./minecraft-chat');
 const { attachTab, attachWatch } = require('./monitor');
 const { startFishing } = require('./fishing');
 const { goToSurvival } = require('./lobby');
@@ -46,12 +51,27 @@ class Session {
   start() {
     const { server, cfg } = this.inst;
     this.serverPassword = this.inst.env.passwordFor ? this.inst.env.passwordFor(cfg) : cfg.password;
-    if (cfg.auth !== 'offline') throw new Error('Metode login ini dinonaktifkan.');
+    if (cfg.auth === 'disabled') throw new Error('Metode login ini dinonaktifkan.');
+    const microsoft = cfg.auth === 'microsoft';
+    const target = { host: server.host, port: server.port };
+    if (microsoft) tcpDns(null, target);
     const bot = (this.bot = mineflayer.createBot({
       host: server.host,
       port: server.port,
-      username: cfg.username,
-      auth: 'offline',
+      username: microsoft ? cfg.authId : cfg.username,
+      auth: cfg.auth,
+      ...(microsoft ? {
+        profilesFolder: path.join(path.dirname(FILE), 'data', 'microsoft'),
+        connect: (client) => { if (!this.dead) target.connect(client); },
+        onMsaCode: (challenge) => {
+          if (this.dead || !/^[A-Z0-9-]{4,20}$/i.test(challenge.user_code)) return;
+          const url = URL.parse(challenge.verification_uri);
+          if (!url) return;
+          if (url.protocol !== 'https:' || !['microsoft.com', 'www.microsoft.com', 'login.live.com'].includes(url.hostname)) return;
+          this.deviceCode = { code: challenge.user_code, url: url.href, expires: Date.now() + Number(challenge.expires_in || 900) * 1000 };
+          this.inst.setState('microsoft');
+        },
+      } : {}),
       version: server.version || undefined,
       viewDistance: this.inst.viewDistance(),
       hideErrors: true,
@@ -59,10 +79,23 @@ class Session {
       colorsEnabled: false,
     }));
 
+    if (microsoft) {
+      bot._client.once('session', ({ selectedProfile }) => {
+        if (this.dead) return;
+        this.profileName = selectedProfile?.name;
+        this.deviceCode = null;
+        this.inst.env.refreshOwn?.();
+        this.inst.setState('connecting');
+      });
+    }
+    attachResourceIcons(bot, this);
     observeBase(this);
-    bot.on('messagestr', (msg, pos) => {
+    bot.on('message', (component, pos) => {
       if (this.dead || pos === 'game_info') return;
-      this.inst.chat(this.redactPassword(msg));
+      const styledComponent = component.unsigned || component;
+      const { text: msg, styled } = formatMinecraftChat(styledComponent.json, bot.registry.language);
+      const plain = this.redactPassword(msg);
+      this.inst.chat(plain, plain === msg ? styled : undefined);
       if (pos === 'system') this.handleAuth(msg);
     });
     bot.on('kicked', (reason) => {
@@ -74,7 +107,15 @@ class Session {
       });
     });
     bot.on('end', (r) => { if (!this.dead) this.inst.onSessionEnd(this, 'end: ' + this.redactPassword(r), {}); });
-    bot.on('error', (e) => { if (!this.dead) this.log('error:', this.redactPassword(e?.message)); });
+    bot.on('error', (error) => {
+      if (this.dead) return;
+      if (microsoft && !this.profileName) {
+        this.deviceCode = null;
+        this.inst.onSessionEnd(this, 'Login Microsoft gagal atau kedaluwarsa. Sambungkan lagi untuk kode baru.', { authFailed: true });
+        return;
+      }
+      this.log('error:', this.redactPassword(error?.message));
+    });
     bot.once('spawn', () => this.boot().catch((e) => {
       if (!this.dead) this.inst.onSessionEnd(this, 'boot error: ' + this.redactPassword(e.message), {});
     }));

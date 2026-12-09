@@ -16,12 +16,18 @@ window.attachBotHud = (socket) => {
   let yaw = 0;
   let pitch = 0;
   let touchLook;
+  let serverView;
+  socket.on('position', data => {
+    serverView = data;
+    if (data.corrected && controlling) ({ yaw, pitch } = data);
+  });
+  socket.viewerAim = () => controlling && serverView ? { yaw, pitch } : null;
 
   const action = (name, value) => {
-    if (controlling && socket.connected) socket.emit('control:action', name, value);
+    if (controlling && socket.connected) socket.emit('control:action', name, value, name === 'primary' || name === 'use' ? [yaw, pitch] : null);
   };
   const select = index => {
-    if (!controlling) return;
+    if (!controlling || panels.active()) return;
     pendingSlot = index;
   };
 
@@ -78,7 +84,12 @@ window.attachBotHud = (socket) => {
     document.body.classList.toggle('is-controlling', on);
     toggle.textContent = on ? 'Lepas kontrol' : 'Ambil kontrol';
     toggle.disabled = !socket.connected;
-    if (on) return;
+    if (on) {
+      yaw = serverView?.yaw ?? 0;
+      pitch = serverView?.pitch ?? 0;
+      toggle.blur();
+      return;
+    }
     pressed.clear();
     joystick = yaw = pitch = 0;
     pendingSlot = null;
@@ -102,7 +113,16 @@ window.attachBotHud = (socket) => {
   socket.on('control:state', state => updateControl(state === 'on'));
   socket.on('control:hud', draw);
 
+  const panels = window.attachViewerPanels(socket, () => {
+    pressed.clear();
+    joystick = 0;
+    touchLook = null;
+    action('primary-up');
+    action('use-up');
+    if (document.pointerLockElement) document.exitPointerLock();
+  });
   document.addEventListener('keydown', event => {
+    if (panels.active() || event.defaultPrevented || event.target.matches?.('input, textarea, button, select')) return;
     if (event.code === 'Escape' && controlling) return release();
     if (!controlling || event.metaKey || event.altKey) return;
     if (/^(Digit|Numpad)[1-9]$/.test(event.code)) {
@@ -116,19 +136,28 @@ window.attachBotHud = (socket) => {
   document.addEventListener('keyup', event => pressed.delete(event.code));
   window.addEventListener('blur', () => { if (controlling) release(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden && controlling) release(); });
+  let hadLock = false;
+  let ignoreMouse = false;
+  let freeAim = !look.requestPointerLock;
+  document.addEventListener('pointerlockerror', () => { if (controlling) freeAim = true; });
   document.addEventListener('pointerlockchange', () => {
-    if (!mobile && controlling && !document.pointerLockElement) release();
+    const locked = document.pointerLockElement === look;
+    if (locked) ignoreMouse = true;
+    if (hadLock && !locked && controlling && !panels.active()) release();
+    hadLock = locked;
   });
 
   function aim(dx, dy) {
-    yaw -= dx * 0.003;
-    pitch -= dy * 0.003;
+    const turn = yaw - dx * .0026;
+    yaw = Math.atan2(Math.sin(turn), Math.cos(turn));
+    pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pitch - dy * .0026));
   }
 
   look.addEventListener('pointerdown', event => {
-    if (!controlling) return;
-    if (!mobile && !document.pointerLockElement) {
-      look.requestPointerLock?.()?.catch?.(() => {});
+    if (!controlling || panels.active()) return;
+    if (!mobile && !freeAim && !document.pointerLockElement) {
+      try { look.requestPointerLock()?.catch?.(() => { freeAim = true; }); }
+      catch { freeAim = true; }
       return;
     }
     if (mobile) {
@@ -140,12 +169,13 @@ window.attachBotHud = (socket) => {
     else if (event.button === 2) action('use');
   });
   look.addEventListener('pointermove', event => {
-    if (!controlling) return;
+    if (!controlling || panels.active()) return;
     if (mobile && touchLook?.id === event.pointerId) {
       aim(event.clientX - touchLook.x, event.clientY - touchLook.y);
       touchLook.x = event.clientX;
       touchLook.y = event.clientY;
-    } else if (!mobile && document.pointerLockElement === look) {
+    } else if (!mobile && (freeAim || document.pointerLockElement === look)) {
+      if (ignoreMouse) { ignoreMouse = false; return; }
       aim(event.movementX, event.movementY);
     }
   });
@@ -153,7 +183,7 @@ window.attachBotHud = (socket) => {
     if (touchLook?.id === event.pointerId) touchLook = null;
   });
   window.addEventListener('pointerup', event => {
-    if (!document.pointerLockElement) return;
+    if (!controlling || (!freeAim && document.pointerLockElement !== look)) return;
     if (event.button === 0) action('primary-up');
     else if (event.button === 2) action('use-up');
   });
@@ -186,6 +216,7 @@ window.attachBotHud = (socket) => {
     button.onpointerdown = event => {
       event.preventDefault();
       button.setPointerCapture(event.pointerId);
+      if (panels.active()) return;
       if (hotkeys.includes(key)) pressed.add(key);
       else action(key);
     };
@@ -198,11 +229,10 @@ window.attachBotHud = (socket) => {
   setInterval(() => {
     if (!controlling || !socket.connected) return;
     const mask = hotkeys.reduce((sum, key, i) => pressed.has(key) ? sum | (1 << i) : sum, joystick);
-    socket.volatile.emit('control:frame', [mask, yaw, pitch]);
-    yaw = pitch = 0;
+    socket.volatile.emit('control:frame', [panels.active() ? 0 : mask, yaw, pitch, true]);
     if (pendingSlot !== null) {
       action('slot', pendingSlot);
       pendingSlot = null;
     }
-  }, 50);
+  }, 32);
 };

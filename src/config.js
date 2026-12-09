@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { randomUUID } = require('node:crypto');
 const path = require('path');
 
 const FILE = process.env.BOT_CONFIG || path.join(__dirname, '..', 'config.json');
@@ -36,7 +37,6 @@ function normalize(raw) {
     names.add(name);
     cfg.bots.push(normalizeBot(b, name));
   });
-  if (!cfg.bots.length) throw new Error('config.json: array "bots" kosong');
   for (const k of ['maxPerMember', 'maxBots']) {
     if (!Number.isSafeInteger(cfg.members[k]) || cfg.members[k] < 1) throw new Error('members.' + k + ' harus bilangan positif');
   }
@@ -46,14 +46,18 @@ function normalize(raw) {
 }
 
 function normalizeBot(b, name) {
+  const auth = !b.auth || b.auth === 'offline' ? 'offline' : b.auth === 'microsoft' ? 'microsoft' : 'disabled';
   return {
-      enabled: b.enabled !== false && (!b.auth || b.auth === 'offline'),
+      enabled: b.enabled !== false && auth !== 'disabled',
       name,
       username: String(b.username || name),
-      auth: !b.auth || b.auth === 'offline' ? 'offline' : 'disabled',
+      auth,
+      authId: auth === 'microsoft'
+        ? (/^[a-f0-9-]{36}$/i.test(b.authId) ? b.authId : randomUUID()) : undefined,
       password: b.password || '',
       passwordEnc: b.passwordEnc || '',
       owner: b.owner || '',
+      temporary: b.temporary === true,
       mode: Object.hasOwn(MODES, b.mode) ? b.mode : 'eco',
       viewDistance: b.viewDistance == null || b.viewDistance === '' ? null : Number(b.viewDistance),
       fishing: b.fishing !== false,

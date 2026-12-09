@@ -77,27 +77,29 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
   }
 
   function add(actor, body) {
-    const owner = actor.admin ? String(body.owner || '') : actor.id;
-    if (!account(owner)) throw new Error('Member tidak aktif.');
+    const owner = actor.admin ? String(body.owner || '').trim() : actor.id;
+    if (owner && !account(owner)) throw new Error('Member tidak aktif.');
     if (manager.list.length >= settings.maxBots) throw new Error('Batas total bot tercapai.');
-    if (list({ id: owner }).length >= settings.maxPerMember) throw new Error('Kuota bot member tercapai.');
+    if (owner && list({ id: owner }).length >= settings.maxPerMember) throw new Error('Kuota bot member tercapai.');
     const name = String(body.name || '');
-    const username = String(body.username || '');
+    const auth = body.auth || 'offline';
+    const username = auth === 'offline' ? String(body.username || name).trim() : name;
     const password = body.password ?? '';
-    if ((body.auth && body.auth !== 'offline') ||
-        (!actor.admin && password !== '') || typeof password !== 'string' ||
+    if (!['offline', 'microsoft'].includes(auth) || typeof password !== 'string' ||
         !/^[A-Za-z0-9_-]{1,24}$/.test(name) || Object.hasOwn(Object.prototype, name) ||
-        !/^[A-Za-z0-9_]{3,16}$/.test(username) || password.length > 128 || /\s/.test(password)) {
-      throw new Error('Data bot tidak valid. Gunakan username Minecraft offline.');
+        (auth === 'offline' && !/^[A-Za-z0-9_]{3,16}$/.test(username)) || password.length > 128 || /\s/.test(password)) {
+      throw new Error('Periksa nama bot, tipe akun, username Offline, dan password server.');
     }
     if (manager.list.some((bot) => bot.name.toLowerCase() === name.toLowerCase() ||
-        bot.cfg.username.toLowerCase() === username.toLowerCase())) throw new Error('Nama bot atau akun sudah digunakan.');
-    return manager.addBot({ name, username, owner, auth: 'offline', enabled: false, mode: 'eco',
-      passwordEnc: password ? seal(password, name) : '', viewDistance: 3 });
+        (auth === 'offline' && bot.cfg.auth === 'offline' && bot.cfg.username.toLowerCase() === username.toLowerCase()))) {
+      throw new Error('Nama bot atau akun sudah digunakan.');
+    }
+    return manager.addBot({ name, username, owner, auth, enabled: false, mode: 'eco',
+      passwordEnc: password ? seal(password, name) : '', viewDistance: 3, temporary: body.temporary === true || body.temporary === 'on' });
   }
 
   function resetBotPassword(actor, bot, password) {
-    if (!actor.admin || !owns(actor, bot) || !bot.cfg.owner || bot.cfg.auth !== 'offline') throw new Error('Bot tidak tersedia.');
+    if (!actor.admin || !owns(actor, bot) || bot.cfg.auth === 'disabled') throw new Error('Bot tidak tersedia.');
     if (typeof password !== 'string' || password.length > 128 || /\s/.test(password)) throw new Error('Password tidak valid.');
     const before = { password: bot.cfg.password, passwordEnc: bot.cfg.passwordEnc };
     bot.cfg.password = '';
@@ -108,7 +110,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
   function control(actor, name, action) {
     const bot = manager.get(name);
     if (!owns(actor, bot)) throw new Error('Bot tidak ditemukan.');
-    if (bot.cfg.auth !== 'offline') throw new Error('Metode login bot lama dinonaktifkan.');
+    if (bot.cfg.auth === 'disabled') throw new Error('Metode login bot lama dinonaktifkan.');
     switch (action) {
       case 'start': if (!bot.wantRun) { bot.attempts = 0; bot.start(0); } break;
       case 'stop': bot.stop(); break;

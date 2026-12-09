@@ -29,3 +29,15 @@ body{overscroll-behavior:none}
   .is-controlling .touch-actions{position:fixed;z-index:3;right:max(12px,env(safe-area-inset-right));bottom:max(87px,calc(env(safe-area-inset-bottom) + 77px));display:grid;grid-template-columns:repeat(2,minmax(44px,auto));gap:5px}
   .touch-actions button{min-height:44px;padding:5px 8px;touch-action:none}
 }
+
+.viewer-chat{position:fixed;z-index:4;left:1rem;top:5rem;width:min(28rem,72vw);font:14px system-ui;pointer-events:none}
+#viewer-messages{max-height:20vh;overflow:hidden;text-shadow:1px 1px #000}
+#viewer-messages>div{background:#142019c9;padding:.15rem .4rem;overflow-wrap:anywhere}
+#viewer-chat-form:not([hidden]){display:flex;gap:.4rem;pointer-events:auto;margin-top:.25rem}
+#viewer-chat-form input{width:100%;min-width:0}
+#viewer-chat-status:not(:empty){background:var(--hud-fill);padding:.2rem .4rem}
+#viewer-container{color:var(--hud-ink);background:var(--hud-fill);border:1px solid var(--hud-edge);max-height:85vh}
+#viewer-container::backdrop{background:#0008}
+.viewer-slot-grid{display:grid;grid-template-columns:repeat(9,max-content);gap:2px}
+.viewer-slot-grid .hud-slot{width:min(8vw,44px);height:min(8vw,44px)}
+@media(pointer:coarse){.viewer-chat{top:6.5rem}#viewer-messages{max-height:15vh}}

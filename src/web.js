@@ -7,7 +7,9 @@ const os = require('os');
 const path = require('path');
 const serverHome = require('./gokilcraft');
 const terrain = require('./terrain');
-const { createViewer, LIVE } = require('./viewer');
+const { createViewer, LIVE, itemIcon } = require('./viewer');
+const { profileSkin } = require('./skins');
+const { itemInfo } = require('./items');
 
 function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
   const PW = crypto.createHash('sha256').update(String(cfg.dashboard.password)).digest();
@@ -23,6 +25,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
   const LOGIN = page('login.html');
   const assets = new Map([
     ['glass.css', 'text/css; charset=utf-8'],
+    ['minecraft-chat.js', 'text/javascript; charset=utf-8'],
     ['home.js','text/javascript; charset=utf-8'], ['member-login.js', 'text/javascript; charset=utf-8'], ['gokil-icon.png','image/png'],
     ['terrain-atlas.png', 'image/png'], ['minimap.js', 'text/javascript; charset=utf-8'],
     ['firefly-wide.jpg', 'image/jpeg'], ['firefly-mobile.jpg', 'image/jpeg'],
@@ -134,7 +137,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     'POST /hooks/waha', 'POST /api/member-login', 'POST /api/logout',
     'GET /api/member/status', 'GET /api/member/home', 'GET /api/member/area-map',
     'GET /api/member/chat', 'GET /api/member/bot', 'POST /api/member/add',
-    'POST /api/member/chat', 'POST /api/member/control',
+    'POST /api/member/chat', 'POST /api/member/control', 'POST /api/member/delete',
   ]);
   const publicOrigin = members.settings.enabled ? new URL(members.settings.publicUrl).origin : null;
 
@@ -272,8 +275,8 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
         const map = await terrain.wide(live);
         if (!map || instance.session?.bot !== live || !live.entity?.position || live.game.dimension !== map.dimension) return json(res,409,{error:'Peta tersedia saat bot terhubung.'});
         const players = Object.values(live.players || {}).filter(p => p.entity && p.entity !== live.entity)
-          .map(p => ({name:p.username,x:p.entity.position.x,z:p.entity.position.z}));
-        return json(res,200,{terrain:map, center:live.entity.position, yaw:live.entity.yaw, players, botName:live.username});
+          .map(p => ({name:p.username,x:p.entity.position.x,z:p.entity.position.z,skin:profileSkin(p)}));
+        return json(res,200,{terrain:map, center:live.entity.position, yaw:live.entity.yaw, players, botName:live.username, botSkin:profileSkin(live.players?.[live.username])});
       }
       if (route === 'GET /api/member/status') {
         return json(res, 200, {
@@ -290,12 +293,22 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
               const skin = live?.username || (bot.cfg.auth === 'offline' ? username : '');
               panel = {
                 skin: /^[A-Za-z0-9_]{1,16}$/.test(skin) ? skin : null,
-                armor: [5, 6, 7, 8].map((slot) => live?.inventory?.slots[slot]?.displayName || null),
+                skinTexture: profileSkin(live?.players?.[skin]),
+                armor: [5, 6, 7, 8].map((slot) => {
+                  const item = live?.inventory?.slots[slot];
+                  const info = itemInfo(item);
+                  if (!info) return null;
+                  const icon = itemIcon(live.version, info.name);
+                  return { name: info.label, icon: bot.session.customIcon?.(info) || (icon && LIVE + icon), ench: info.ench };
+                }),
                 mapReady: Boolean(live?.entity?.position),
               };
             }
+            const deviceCode = bot.session?.deviceCode;
             return { ...status, panel, auth: bot.cfg.auth, owner: actor.admin ? bot.cfg.owner : undefined,
-              username: bot.cfg.auth === 'offline' ? username : undefined };
+              username: bot.cfg.auth !== 'disabled' ? username : undefined,
+              deviceCode: deviceCode?.expires > Date.now() ? deviceCode : undefined };
+
           }),
         });
       }
@@ -317,16 +330,22 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
       const b = await readBody(req).catch(() => null);
       if (!b || !sessionFor(cookieOf(req))) return json(res, 400, { error: 'Permintaan tidak valid.' });
       try {
-        if (route === 'POST /api/member/add' && (actor.admin || actor.menu === 'alt')) {
+        if (route === 'POST /api/member/add') {
           const bot = members.add(actor, b);
           return json(res, 201, { name: bot.name });
+        }
+        if (route === 'POST /api/member/delete') {
+          const bot = manager.get(b.name);
+          if (!members.owns(actor, bot)) return json(res, 404, { error: 'Bot tidak ditemukan.' });
+          manager.removeBot(bot);
+          return json(res, 200, { ok: true });
         }
         if (route === 'POST /api/member/chat') {
           const bot = manager.get(b.bot);
           if (!members.owns(actor, bot)) return json(res, 404, { error: 'Bot tidak ditemukan.' });
           const message = typeof b.text === 'string' ? b.text.replace(/[\r\n]+/g, ' ').trim() : '';
-          if (!message || message.length > 250 || message.startsWith('/')) {
-            return json(res, 400, { error: 'Masukkan pesan chat biasa, maksimal 250 karakter.' });
+          if (!message || message.length > 250) {
+            return json(res, 400, { error: 'Masukkan pesan atau command, maksimal 250 karakter.' });
           }
           const result = bot.sendChat(message);
           return json(res, result.ok ? 200 : 400, result);

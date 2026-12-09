@@ -420,3 +420,10 @@ body #homeMenu button[aria-pressed=true] {background:#74d8b833;box-shadow:inset 
 .map-north,.map-scale,.map-tools {z-index:2;}
 .terrain-frame[data-pannable=true] {cursor:grab;user-select:none;}
 .terrain-frame.map-dragging,.terrain-frame.map-dragging .map-head {cursor:grabbing;}
+
+.armor-icon {width:28px;height:28px;object-fit:contain;image-rendering:pixelated}
+.terrain-frame[data-pannable=true] {touch-action:none}
+.map-head canvas {position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;border-radius:2px}
+.map-player-label {display:none;position:absolute;bottom:calc(100% + 4px);left:50%;transform:translateX(-50%);background:#182523;color:#fff;padding:3px 5px;white-space:nowrap;pointer-events:none}
+.map-head:hover,.map-head-focused {z-index:2}
+.map-head:hover .map-player-label,.map-head-focused .map-player-label {display:block}
