@@ -1,0 +1,9 @@
+{
+  "server": { "host": "localhost", "port": 25565, "version": "" },
+  "dashboard": { "host": "127.0.0.1", "port": 3007, "password": "" },
+  "members": { "enabled": false, "publicPort": 0, "publicUrl": "", "accounts": [] },
+  "notify": { "whatsappUrl": "", "whatsappApiKey": "", "whatsappSession": "default" },
+  "bots": [
+    { "name": "BotMC", "username": "BotMC", "auth": "offline", "enabled": false }
+  ]
+}

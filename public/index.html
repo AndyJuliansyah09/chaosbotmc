@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BotMC Dashboard</title>
+<style>
+:root{--bg:#0f1318;--card:#171d25;--card2:#1d2530;--line:#263040;--txt:#dfe6ee;--mut:#8a97a8;--acc:#4da3ff;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--pur:#c084fc}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,Segoe UI,sans-serif}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+header b{font-size:16px}#sys{color:var(--mut);font-size:12px;margin-left:auto}
+select,input,button,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+button{cursor:pointer;background:var(--card2)}button:hover{border-color:var(--acc)}button.p{background:var(--acc);color:#06121f;border:0;font-weight:600}button.d{color:var(--bad)}
+nav{display:flex;gap:4px;padding:8px 16px;overflow-x:auto;border-bottom:1px solid var(--line)}
+nav button{border:0;background:none;color:var(--mut);padding:6px 12px;border-radius:8px;white-space:nowrap}
+nav button.on{background:var(--card2);color:var(--txt)}nav .badge{background:var(--bad);color:#fff;border-radius:9px;padding:0 6px;font-size:11px;margin-left:4px}
+main{padding:16px;max-width:1300px;margin:auto}section{display:none}section.on{display:block}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+.card h3{margin:0 0 8px;font-size:15px;display:flex;gap:8px;align-items:center}
+.st{font-size:11px;padding:2px 8px;border-radius:9px;background:var(--card2);color:var(--mut)}
+.st.fishing,.st.survival{color:var(--ok)}.st.lobby,.st.connecting,.st.reconnecting,.st.login{color:var(--warn)}.st.stopped,.st.banned{color:var(--bad)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--mut)}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}.mut{color:var(--mut)}.small{font-size:12px}
+.two{display:grid;gap:12px;grid-template-columns:minmax(300px,440px) 1fr}@media(max-width:800px){.two{grid-template-columns:1fr}}
+canvas{width:100%;aspect-ratio:1;background:#0b0f14;border-radius:10px;border:1px solid var(--line);display:block}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500}
+.tag{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--card2);margin-right:3px}.tag.inv{background:#3b2457;color:var(--pur)}.tag.w{background:#3a2f12;color:var(--warn)}
+.ev{display:grid;grid-template-columns:62px 1fr auto;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);align-items:start}
+.ev .t{color:var(--mut);font-size:12px}.ev.bad{border-left:3px solid var(--bad)}.ev.warn{border-left:3px solid var(--warn)}.ev.info{border-left:3px solid var(--line)}
+.list{background:var(--card);border:1px solid var(--line);border-radius:12px;max-height:68vh;overflow:auto}
+/* tab list ala Minecraft */
+.tabbox{background:rgba(20,22,26,.92);border:1px solid #000;border-radius:6px;padding:8px;overflow-x:auto}
+.tabhead,.tabfoot{text-align:center;color:#ddd;white-space:pre-line;padding:4px;font-size:13px}
+.tabgrid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(20,22px);grid-auto-columns:minmax(210px,1fr);gap:2px 4px;margin:6px 0}
+.tp{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.1);padding:0 6px;min-width:0}.tp.me{background:rgba(255,255,255,.2)}
+.tp .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e6e6e6}.tp.spec .n{color:#999;font-style:italic}
+.head{width:16px;height:16px;position:relative;flex:none;display:inline-grid;place-items:center;font-size:10px;font-weight:700;color:#fff;image-rendering:pixelated}
+.head img{position:absolute;inset:0;width:16px;height:16px;image-rendering:pixelated}
+.ping{display:inline-flex;align-items:flex-end;height:12px;flex:none}.ping i{display:block;width:3px;margin-left:1px;background:#444}.ping i.f{background:#55ff55}
+.tp .w{color:var(--warn);font-size:11px}.tp .nr{width:6px;height:6px;border-radius:3px;background:var(--bad);flex:none}
+.chat{height:56vh;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.chat div{padding:1px 0;word-break:break-word}.chat .me{color:var(--acc)}.chat .tm{color:var(--mut);margin-right:6px}
+.chip{display:inline-block;padding:3px 10px;border:1px solid var(--line);border-radius:14px;margin:0 4px 6px 0;cursor:pointer;color:var(--mut)}.chip.on{color:var(--txt);border-color:var(--acc)}
+.wl{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.wl span{background:var(--card2);border-radius:14px;padding:3px 4px 3px 12px;display:flex;gap:6px;align-items:center}.wl button{padding:0 8px;border-radius:10px}
+/* kartu pemain */
+.pcs{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(280px,1fr))}
+.pc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;gap:5px;align-content:start}
+.pc.inv{border-color:var(--pur)}.pc.watch{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad) inset}
+.pin{background:linear-gradient(135deg,#3a2f12,#2a2210);border:1px solid #6b5316;border-radius:8px;padding:6px 8px}
+.pin b{color:#ffd166}.lore{font-size:12px;color:#c9b27a;font-style:italic}
+.ph{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.gear{font-size:12px}.gear.cu{color:#ffd166}
+.sep{border-top:1px solid var(--line);margin:3px 0}.tag.r{background:#3d1a1a;color:var(--bad)}.tag.g{background:#143324;color:var(--ok)}
+a.btn{display:inline-block;padding:6px 10px;border:1px solid var(--line);border-radius:8px;color:var(--txt);text-decoration:none;background:var(--card2)}
+tr.sel td{background:var(--card2)}tr.clk{cursor:pointer}tr.clk:hover td{background:var(--card2)}
+#toast{position:fixed;bottom:16px;right:16px;background:var(--card2);border:1px solid var(--line);padding:10px 14px;border-radius:10px;display:none;z-index:9}
+</style>
+<link rel="stylesheet" href="/assets/glass.css">
+</head>
+<body class="dashboard">
+<header>
+  <a href="/" class="brand"><span class="brand-mark" aria-hidden="true">✦</span> BotMC</a>
+  <select id="botSel" title="Bot aktif untuk tampilan Pemain/Tab/Chat"></select>
+  <span id="conn" class="st">menghubungkan…</span>
+  <span id="sys"></span>
+  <a class="btn" href="/viewer">Prismarine Viewer</a>
+  <a href="/member">Kelola member</a>
+  <button id="logout">Keluar</button>
+</header>
+<nav id="nav"></nav>
+<main>
+  <section id="v-over"><div class="grid" id="botCards"></div>
+    <h3 style="margin:18px 0 8px">Peringatan terbaru</h3><div class="list" id="recent"></div></section>
+  <section id="v-near"><div class="two"><div class="card"><canvas id="radar"></canvas>
+      <div class="small mut" id="radarInfo" style="margin-top:6px"></div>
+      <div class="small mut">Garis = batas chunk (16 blok). Titik ungu putus-putus = invisible. Pemain whitelist tidak ditampilkan.</div></div>
+    <div><div id="nearCards" class="pcs"></div><div class="mut" id="nearEmpty" style="padding:12px">Tidak ada pemain di sekitar.</div></div></div>
+    <h3 style="margin:18px 0 8px">Masuk / keluar render</h3><div class="list" id="nearLog"></div></section>
+  <section id="v-tab"><div class="tabbox"><div class="tabhead" id="tabHead"></div><div class="tabgrid" id="tabGrid"></div><div class="tabfoot" id="tabFoot"></div>
+      <div class="small mut" id="tabInfo" style="text-align:center"></div></div>
+    <div class="small mut" style="margin-top:6px">● merah = sedang di render bot · ★ = whitelist · skin dari minotar.net (dimuat browser Anda)</div></section>
+  <section id="v-hist"><div class="row" style="margin:0 0 10px"><input id="hq" placeholder="cari nama…"><label class="small"><input type="checkbox" id="hwatch"> hanya pantauan</label>
+      <button id="hrefresh">Muat ulang</button><a class="btn" href="/api/players.csv">⬇ Ekspor CSV</a></div>
+    <div class="two" style="grid-template-columns:minmax(300px,1.1fr) minmax(300px,1fr)"><div class="card" style="overflow:auto;max-height:72vh"><table><thead><tr><th>Pemain</th><th>Kunjungan</th><th>Total</th><th>Terakhir</th></tr></thead><tbody id="hBody"></tbody></table><div class="mut" id="hEmpty" style="padding:12px;display:none">Belum ada pemain tercatat.</div></div>
+      <div class="card" id="hDetail"><span class="mut">Pilih pemain di tabel untuk melihat detail.</span></div></div></section>
+  <section id="v-chat"><div class="chat" id="chatBox"></div>
+    <div class="row"><input id="chatIn" style="flex:1;min-width:200px" placeholder="Ketik chat, atau perintah diawali / (mis. /msg Nama halo)" maxlength="250"><button class="p" id="chatSend">Kirim</button></div></section>
+  <section id="v-grief"><div id="griefChips"></div><div class="list" id="griefList"></div></section>
+  <section id="v-logs"><div class="row" style="margin:0 0 10px">
+      <select id="lgDate"></select><select id="lgType"><option value="">Semua tipe</option><option value="grief,explosion">Grief</option><option value="enter,leave,invisible,visible">Render</option><option value="join,quit">Join/Quit</option><option value="chat,sent">Chat</option><option value="bot">Bot</option></select>
+      <select id="lgBot"><option value="">Semua bot</option></select><input id="lgQ" placeholder="cari…"><button class="p" id="lgGo">Muat</button></div>
+    <div class="list" id="lgList"></div></section>
+  <section id="v-wl"><div class="card"><div class="row" style="margin:0"><input id="wlIn" placeholder="Nama pemain" maxlength="32"><button class="p" id="wlAdd">Tambah</button></div>
+      <div class="small mut" style="margin-top:8px">Pemain whitelist tidak dideteksi dan tidak masuk log/alert. Username bot sendiri otomatis whitelist.</div><div class="wl" id="wlList"></div></div>
+    <div class="card" style="margin-top:12px"><b>Notifikasi</b><div class="small mut" id="nfInfo"></div><div class="row"><button id="nfTest">Kirim tes</button></div></div></section>
+</main>
+<div id="toast"></div>
+<script>
+'use strict';
+const $=(s,r=document)=>r.querySelector(s);
+const h=(t,p,...k)=>{const e=document.createElement(t);for(const[a,v]of Object.entries(p||{})){if(a==='class')e.className=v;else if(a==='on')for(const[x,f]of Object.entries(v))e.addEventListener(x,f);else if(v!=null)e.setAttribute(a,v)}for(const c of k.flat()){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)))}return e};
+const api=async(p,b)=>{try{const r=await fetch(p,b?{method:'POST',headers:{'content-type':'application/json','x-requested-with':'dash'},body:JSON.stringify(b)}:{headers:{'x-requested-with':'dash'}});if(r.status===401){location.reload();return null}return await r.json()}catch(e){toast('Gagal: '+e.message);return null}};
+let tt;const toast=m=>{const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(tt);tt=setTimeout(()=>t.style.display='none',3000)};
+const tm=ts=>new Date(ts).toLocaleTimeString('id-ID',{hour12:false});
+const S={bots:[],players:{},tab:{},chat:{},events:[],wl:[],cur:null,notify:{}};
+const GRIEF=new Set(['grief','explosion','custom_weapon']),NEAR=new Set(['enter','leave','invisible','visible','join','quit','custom_weapon']);
+let unseen=0;
+
+/* ---------- nav ---------- */
+const VIEWS=[['over','Ikhtisar'],['near','Pemain Sekitar'],['hist','Riwayat'],['tab','Tab List'],['chat','Chat'],['grief','Anti-Grief'],['logs','Log'],['wl','Whitelist']];
+let view=(location.hash||'#over').slice(1);if(!VIEWS.some(v=>v[0]===view))view='over';
+function buildNav(){const n=$('#nav');n.replaceChildren(...VIEWS.map(([k,l])=>h('button',{class:k===view?'on':'',on:{click:()=>show(k)}},l,k==='grief'&&unseen?h('span',{class:'badge'},unseen):null)))}
+function show(k){view=k;location.hash=k;if(k==='grief')unseen=0;document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('on',s.id==='v-'+k));buildNav();render()}
+
+/* ---------- deskripsi event ---------- */
+const KIND={break:'Menghancurkan blok',explosion_damage:'Ledakan merusak blok',tnt_place:'Memasang TNT',tnt_ignite:'Menyalakan TNT',fire:'Menyalakan api',fluid_lava:'Menaruh LAVA',fluid_water:'Menaruh air',fluid_spread:'Aliran menyebar',chest_open:'Membuka chest'};
+const ICON={break:'🧱',explosion_damage:'💥',tnt_place:'🧨',tnt_ignite:'🔥',fire:'🔥',fluid_lava:'🌋',fluid_water:'🌊',fluid_spread:'🌊',chest_open:'📦'};
+const xyz=e=>e.x!=null?`${Math.round(e.x)}, ${Math.round(e.y)}, ${Math.round(e.z)}`:'';
+const area=e=>e&&e.min?(e.min.join(',')===e.max.join(',')?e.min.join(', '):`${e.min.join(',')} → ${e.max.join(',')}`):'';
+const cnt=c=>Object.entries(c||{}).map(([k,v])=>`${KIND[k]||k} ×${v}`).join(', ');
+const dur=s=>s<60?Math.round(s)+' dtk':s<3600?Math.round(s/60)+' mnt':Math.floor(s/3600)+' j '+Math.round(s%3600/60)+' mnt';
+const topb=b=>(Array.isArray(b)?b:[]).slice(0,6).map(([n,c])=>`${n}×${c}`).join(', ');
+function desc(e){
+  switch(e.type){
+    case'enter':{const k=e.alertKind;const t={unknown:' — PERTAMA KALI TERDETEKSI',watch:' — PEMAIN PANTAUAN',return:' — muncul lagi'}[k]||'';
+      return{c:k==='watch'?'bad':k?'warn':'info',i:e.invisible?'🫥':'👀',t:`${e.name} masuk render${e.invisible?' (INVISIBLE)':''}${t}`,d:`${xyz(e)} · ${e.dist} blok${e.held?' · memegang '+e.held:''}${e.visits>1?` · kunjungan ke-${e.visits}, total ${dur(e.totalSec||0)}`:''}${e.pinned?' · ⚔ '+e.pinned.label:''}`}}
+    case'leave':return{c:'info',i:'🚪',t:`${e.name} ${e.reason==='logout'?'logout':'keluar render'}`,d:`terakhir di ${xyz(e)} · ${dur(e.secs||0)}${e.summary?' · '+e.summary:''}`};
+    case'invisible':return{c:'warn',i:'🫥',t:`${e.name} menjadi invisible`,d:xyz(e)};
+    case'visible':return{c:'info',i:'👁',t:`${e.name} terlihat kembali`,d:xyz(e)};
+    case'join':return{c:'info',i:'➕',t:`${e.name} bergabung ke server`};
+    case'quit':return{c:'info',i:'➖',t:`${e.name} keluar dari server`};
+    case'custom_weapon':{const it=e.item||{};return{c:'bad',i:'⚔',t:`${e.name} membawa senjata custom "${it.label}"`,d:`${it.base||''}${it.cmd!=null?' · model '+it.cmd:''}${it.lore&&it.lore.length?' · '+it.lore.join(' | '):''} · ${xyz(e)}`}}
+    case'explosion':return{c:'bad',i:'💥',t:`Ledakan (${e.source})${e.actor?' — pelaku: '+e.actor:''}`,d:`${xyz(e)} · radius ${e.radius} · ${e.affected} blok`};
+    case'summary':return{c:'info',i:'📊',t:'Ringkasan harian '+(e.day||''),d:e.text};
+    case'grief':{const who=e.actor||'tidak diketahui',w=e.window||{};
+      switch(e.phase){
+        case'danger':return{c:'bad',i:ICON[e.kind]||'⚠️',t:KIND[e.kind]||e.kind,d:`${xyz(e)}${e.how?' · via '+e.how:''}`,actor:who};
+        case'start':return{c:'bad',i:'🚨',t:'Mulai merusak',d:`${KIND[e.kind]||e.kind} @ ${xyz(e)}`,actor:who};
+        case'update':return{c:'bad',i:'⛏',t:`${e.secs} dtk terakhir: ${cnt(w.counts)}`,d:`${topb(w.blocks)?'Blok: '+topb(w.blocks)+' · ':''}area ${area(w)} · total ${e.total?e.total.n:'?'} aksi`,actor:who};
+        case'end':return{c:'warn',i:'✅',t:`Selesai · ${dur(e.durationSec||0)} · total ${e.total?e.total.n:'?'} aksi`,d:`${cnt(e.total&&e.total.counts)}${e.total&&topb(e.total.blocks)?' · '+topb(e.total.blocks):''}`,actor:who};
+        default:return{c:'warn',i:ICON[e.kind]||'ℹ️',t:KIND[e.kind]||e.kind,d:e.kind==='fluid_spread'?`${e.count} blok · ${xyz(e)}`:xyz(e),actor:e.kind==='fluid_spread'||e.actor?who:null};
+      }}
+    case'chat':return{c:'info',i:'💬',t:e.text};case'sent':return{c:'info',i:'📤',t:e.text};
+    case'bot':return{c:e.alert?'bad':'info',i:'🤖',t:e.text};
+  }return{c:'info',i:'•',t:e.type};
+}
+function evRow(e){const d=desc(e);return h('div',{class:'ev '+d.c},h('span',{class:'t'},tm(e.ts)),h('div',{},h('b',{},d.i+' '),d.actor?h('b',{},d.actor+' — '):null,d.t,h('div',{class:'small mut'},(e.bot?`[${e.bot}] `:'')+(d.d||''))),
+  d.actor&&d.actor!=='tidak diketahui'&&!S.wl.some(n=>n.toLowerCase()===d.actor.toLowerCase())?h('button',{class:'small',on:{click:()=>wl('add',d.actor)}},'+ WL'):h('span'))}
+function fill(el,evs,empty){el.replaceChildren(...(evs.length?evs.map(evRow):[h('div',{class:'mut',style:'padding:12px'},empty)]))}
+
+/* ---------- render per view ---------- */
+const fmtUp=ms=>{const s=Math.floor(ms/1000);return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'j '+Math.floor(s%3600/60)+'m'};
+function botCard(b){
+  const mode=h('select',{on:{change:e=>api('/api/bot',{bot:b.name,action:'config',mode:e.target.value})}},h('option',{value:'eco',selected:b.mode==='eco'?'':null},'Hemat Ekstrem'),h('option',{value:'quality',selected:b.mode==='quality'?'':null},'Pantau detail'));
+  const vd=h('input',{type:'number',min:2,max:b.maxVd,value:b.vd,style:'width:64px',on:{change:e=>api('/api/bot',{bot:b.name,action:'config',viewDistance:e.target.value})}});
+  return h('div',{class:'card'},h('h3',{},b.name,h('span',{class:'st '+b.state},b.state==='reconnecting'?`reconnect ${b.retryIn}s`:b.state)),
+    h('div',{class:'kv'},h('span',{},'Akun'),h('span',{},b.username),h('span',{},'Uptime'),h('span',{},b.uptime?fmtUp(b.uptime):'-'),h('span',{},'Online server'),h('span',{},b.online),
+      h('span',{},'HP / Lapar'),h('span',{},b.health!=null?`${b.health} / ${b.food}`:'-'),h('span',{},'Posisi'),h('span',{},b.pos?`${b.pos.x}, ${b.pos.y}, ${b.pos.z}`:'-'),h('span',{},'Tangkapan'),h('span',{},b.caught),
+      h('span',{},'Render'),h('span',{},`${b.effVd} chunk (diminta ${b.vd})`)),
+    b.lastError?h('div',{class:'small mut',style:'margin-top:6px'},'Terakhir: '+b.lastError):null,
+    h('div',{class:'row'},h('span',{class:'small mut'},'Mode'),mode,h('span',{class:'small mut'},'Chunk'),vd),
+    h('div',{class:'row'},b.wantRun?h('button',{on:{click:()=>api('/api/bot',{bot:b.name,action:'restart'})}},'Restart'):h('button',{class:'p',on:{click:()=>api('/api/bot',{bot:b.name,action:'start'})}},'Mulai'),
+      b.wantRun?h('button',{class:'d',on:{click:()=>api('/api/bot',{bot:b.name,action:'stop'})}},'Stop'):null,
+      h('button',{on:{click:()=>api('/api/bot',{bot:b.name,action:'fishing',on:!b.fishingOn})}},b.fishingOn?'⏸ Jeda mancing':'🎣 Mulai mancing')))}
+function cardsRender(){$('#botCards').replaceChildren(...S.bots.map(botCard))}
+function renderOver(){cardsRender();fill($('#recent'),S.events.filter(e=>GRIEF.has(e.type)||e.type==='bot').slice(-8).reverse(),'Belum ada peringatan.')}
+
+function drawRadar(d){
+  const cv=$('#radar'),dpr=devicePixelRatio||1,W=cv.clientWidth,H=cv.clientHeight;if(!W)return;
+  if(cv.width!==Math.round(W*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr)}
+  const g=cv.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);g.font='11px system-ui';g.textAlign='center';
+  if(!d||!d.pos){g.fillStyle='#8a97a8';g.fillText('Bot belum di survival / mode pantau mati',W/2,H/2);return}
+  const R=Math.max(32,d.range),sc=(Math.min(W,H)/2-18)/R,cx=W/2,cy=H/2,p=d.pos;
+  g.strokeStyle='#222c39';g.lineWidth=1;g.beginPath();
+  for(let x=Math.ceil((p.x-R)/16)*16;x<=p.x+R;x+=16){const px=cx+(x-p.x)*sc;g.moveTo(px,cy-R*sc);g.lineTo(px,cy+R*sc)}
+  for(let z=Math.ceil((p.z-R)/16)*16;z<=p.z+R;z+=16){const pz=cy+(z-p.z)*sc;g.moveTo(cx-R*sc,pz);g.lineTo(cx+R*sc,pz)}
+  g.stroke();g.strokeStyle='#4a5a70';g.strokeRect(cx-R*sc,cy-R*sc,2*R*sc,2*R*sc);
+  g.fillStyle='#4da3ff';g.beginPath();g.arc(cx,cy,5,0,7);g.fill();
+  for(const q of d.list){const x=cx+(q.x-p.x)*sc,y=cy+(q.z-p.z)*sc;g.lineWidth=2;
+    if(q.invisible){g.strokeStyle='#c084fc';g.setLineDash([3,3]);g.beginPath();g.arc(x,y,6,0,7);g.stroke();g.setLineDash([])}
+    else{g.fillStyle=q.sneaking?'#fbbf24':'#f87171';g.beginPath();g.arc(x,y,5,0,7);g.fill()}
+    g.fillStyle='#dfe6ee';g.fillText(`${q.name} ${Math.round(q.dist)}m`,x,y-9)}
+}
+const fdate=t=>t?new Date(t).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:false}):'-';
+const watchSet=async(name,on,note)=>{const r=await api('/api/player',{name,action:'watch',on,note});if(r&&r.ok){toast(on?`${name} dipantau`:`${name} tidak dipantau lagi`);if(view==='hist')loadHist()}};
+function pcard(q){
+  const pin=q.pinned,hh=q.h;
+  return h('div',{class:'pc'+(q.invisible?' inv':'')+(hh&&hh.watch?' watch':'')},
+    pin?h('div',{class:'pin'},h('b',{},'⚔ '+pin.label),h('span',{class:'small mut'},' '+pin.base+(pin.cmd!=null?' · model '+pin.cmd:'')),...pin.lore.map(l=>h('div',{class:'lore'},l)),pin.ench&&pin.ench.length?h('div',{class:'small mut'},pin.ench.join(', ')):null):null,
+    h('div',{class:'ph'},head(q.name),h('b',{},q.name),q.invisible?h('span',{class:'tag inv'},'INVISIBLE'):null,hh&&hh.watch?h('span',{class:'tag r'},'PANTAUAN'):null,hh&&hh.suspect?h('span',{class:'tag r'},'dicurigai'):null,hh&&hh.visits===1&&Date.now()-hh.first<3600000?h('span',{class:'tag g'},'baru'):null,
+      h('span',{class:'small mut',style:'margin-left:auto'},q.dist+' m')),
+    h('div',{class:'small mut'},`${Math.round(q.x)}, ${Math.round(q.y)}, ${Math.round(q.z)} · di sini ${dur((Date.now()-q.since)/1000)}`),
+    h('div',{},q.sneaking?h('span',{class:'tag'},'sneak'):null,q.sprinting?h('span',{class:'tag'},'sprint'):null,q.elytra?h('span',{class:'tag'},'elytra'):null,q.glowing?h('span',{class:'tag'},'glow'):null,q.onFire?h('span',{class:'tag'},'terbakar'):null),
+    q.gear&&q.gear.length?h('div',{},...q.gear.map(g=>h('div',{class:'gear'+(g.custom?' cu':'')},h('span',{class:'mut'},g.slot+': '),g.label,g.custom?' ★':''))):h('div',{class:'small mut'},'Tidak ada perlengkapan terlihat'),
+    h('div',{class:'sep'}),
+    hh?h('div',{class:'small'},`Kunjungan ke-${hh.visits} · total ${dur(hh.totalSec)} · pertama ${fdate(hh.first)}`):null,
+    hh&&hh.items&&hh.items.length?h('div',{class:'small mut'},'Barang pernah terlihat: '+hh.items.join(', ')):null,
+    hh&&hh.lastAct?h('div',{class:'small mut'},'Aktivitas terakhir: '+hh.lastAct):null,
+    h('div',{class:'row',style:'margin-top:4px'},h('button',{class:'small',on:{click:()=>wl('add',q.name)}},'+ Whitelist'),
+      h('button',{class:'small',on:{click:()=>watchSet(q.name,!(hh&&hh.watch))}},hh&&hh.watch?'Berhenti pantau':'👁 Pantau'),
+      h('button',{class:'small',on:{click:()=>{show('hist');openHist(q.name)}}},'Riwayat')))
+}
+function renderNear(){
+  const d=S.players[S.cur];drawRadar(d);const L=d?d.list:[];
+  $('#radarInfo').textContent=d&&d.pos?`Bot di ${Math.round(d.pos.x)}, ${Math.round(d.pos.y)}, ${Math.round(d.pos.z)} · jangkauan ${d.range} blok · ${L.length} pemain${d.wlHidden?` · ${d.wlHidden} whitelist disembunyikan`:''}`:'';
+  $('#nearEmpty').style.display=L.length?'none':'block';
+  // senjata custom paling atas, lalu invisible, lalu terdekat
+  const rank=q=>(q.pinned&&q.pinned.weapon?0:q.pinned?1:q.invisible?2:3);
+  $('#nearCards').replaceChildren(...L.slice().sort((a,b)=>rank(a)-rank(b)||a.dist-b.dist).map(pcard));
+  fill($('#nearLog'),S.events.filter(e=>NEAR.has(e.type)&&e.bot===S.cur).slice(-40).reverse(),'Belum ada aktivitas.');
+}
+
+/* ---------- riwayat pemain ---------- */
+let HP=[],hsel=null;
+function actText(a){a=a||{};const o=[];if(a.breaks)o.push(`${a.breaks} blok hancur`);if(a.explosion)o.push(`ledakan ${a.explosion} blok`);if(a.tnt)o.push(`TNT×${a.tnt}`);if(a.lava)o.push(`lava×${a.lava}`);if(a.water)o.push(`air×${a.water}`);if(a.fire)o.push(`api×${a.fire}`);if(a.chest)o.push(`chest×${a.chest}`);if(a.swings>=20)o.push(`ayun ${a.swings}×`);if(a.sprintSec>=30)o.push('berlari');if(a.elytraSec>=5)o.push('elytra');if(a.invisSec>=5)o.push('invisible');return o.join(', ')||'diam/berjalan'}
+async function loadHist(){const r=await api('/api/players');if(r){HP=r.players;renderHist()}}
+function renderHist(){
+  const q=$('#hq').value.trim().toLowerCase(),wo=$('#hwatch').checked;
+  const L=HP.filter(p=>(!q||p.name.toLowerCase().includes(q))&&(!wo||p.watch));
+  $('#hEmpty').style.display=L.length?'none':'block';
+  $('#hBody').replaceChildren(...L.map(p=>h('tr',{class:'clk'+(hsel===p.name?' sel':''),on:{click:()=>openHist(p.name)}},
+    h('td',{},h('b',{},p.name),p.online?h('span',{class:'tag g'},'online'):null,p.watch?h('span',{class:'tag r'},'pantau'):null,p.flags.suspect?h('span',{class:'tag r'},'dicurigai'):null,p.customItems?h('span',{class:'tag w'},'⚔'+p.customItems):null),
+    h('td',{},p.visits),h('td',{},dur(p.totalSec)),h('td',{},p.online?'sekarang':fdate(p.last)))));
+}
+async function openHist(name){
+  hsel=name;renderHist();const d=await api('/api/player?name='+encodeURIComponent(name));const box=$('#hDetail');if(!d){box.textContent='Tidak ditemukan.';return}
+  const note=h('input',{value:d.note||'',placeholder:'catatan…',maxlength:200,style:'flex:1;min-width:140px'});
+  const st=d.stats||{};
+  box.replaceChildren(
+    h('div',{class:'ph'},head(d.name),h('b',{style:'font-size:16px'},d.name),d.online?h('span',{class:'tag g'},'online'):null,d.flags.suspect?h('span',{class:'tag r'},'dicurigai'):null),
+    h('div',{class:'small mut'},`Pertama ${fdate(d.first)} · terakhir ${fdate(d.last)} · ${d.visits} kunjungan · total ${dur(d.totalSec)}${d.lastPos?` · terakhir di ${d.lastPos.x}, ${d.lastPos.y}, ${d.lastPos.z}`:''}`),
+    h('div',{class:'row'},note,h('button',{class:'small',on:{click:()=>watchSet(d.name,!d.watch,note.value)}},d.watch?'Berhenti pantau':'👁 Pantau'),h('button',{class:'small',on:{click:()=>wl('add',d.name)}},'+ Whitelist')),
+    h('div',{class:'sep'}),h('b',{},'Total aktivitas'),h('div',{class:'small'},actText({breaks:st.breaks,explosion:st.explosion,tnt:st.tnt,lava:st.lava,water:st.water,fire:st.fire,chest:st.chest,swings:st.swings,sprintSec:st.sprintSec,elytraSec:st.elytraSec,invisSec:st.invisSec})),
+    h('div',{class:'sep'}),h('b',{},'Barang terlihat'),
+    ...(d.items.length?d.items.slice(0,15).map(i=>h('div',{class:'gear'+(i.custom?' cu':'')},(i.custom?'★ ':'')+i.label,h('span',{class:'mut'},` (${i.base||i.name}${i.cmd!=null?' · model '+i.cmd:''}) ×${i.n}`),...(i.lore||[]).map(l=>h('div',{class:'lore'},l)))):[h('div',{class:'small mut'},'Belum ada.')]),
+    h('div',{class:'sep'}),h('b',{},'Kunjungan (terbaru dulu)'),
+    ...d.sessions.slice(0,25).map(s=>h('div',{class:'small'},h('span',{class:'mut'},fdate(s.start)+' · '+dur(s.secs)+' · '+s.bot+' — '),actText(s.act))));
+}
+
+const hue=n=>{let x=0;for(const c of n)x=(x*31+c.charCodeAt(0))%360;return x};
+function head(n){const s=h('span',{class:'head',style:`background:hsl(${hue(n)} 45% 40%)`},n[0].toUpperCase());const i=h('img',{src:'https://minotar.net/helm/'+encodeURIComponent(n)+'/16.png',referrerpolicy:'no-referrer',loading:'lazy',alt:''});i.onerror=()=>i.remove();s.append(i);return s}
+function bars(ping){const lv=ping<0?0:ping<150?5:ping<300?4:ping<600?3:ping<1000?2:1;return h('span',{class:'ping',title:ping+' ms'},[1,2,3,4,5].map(i=>h('i',{class:i<=lv?'f':'',style:`height:${2+i*2}px`})))}
+function renderTab(){
+  const d=S.tab[S.cur],pl=S.players[S.cur],near=new Set(pl?pl.list.map(x=>x.name.toLowerCase()):[]);
+  $('#tabHead').textContent=d?d.header:'';$('#tabFoot').textContent=d?d.footer:'';
+  if(!d){$('#tabGrid').replaceChildren(h('div',{class:'mut'},'Bot belum terhubung.'));$('#tabInfo').textContent='';return}
+  $('#tabGrid').replaceChildren(...d.players.map(p=>h('div',{class:'tp'+(p.me?' me':'')+(p.gm===3?' spec':'')},head(p.name),h('span',{class:'n',title:p.name},p.disp||p.name),near.has(p.name.toLowerCase())?h('span',{class:'nr',title:'di render bot'}):null,p.wl?h('span',{class:'w'},'★'):null,bars(p.ping))));
+  $('#tabInfo').textContent=`${d.total} pemain online`;
+}
+
+const chatBox=()=>$('#chatBox');
+function chatLine(c){return h('div',{class:c.me?'me':''},h('span',{class:'tm'},tm(c.ts)),c.me?'» ':'',c.text)}
+function renderChat(){const b=chatBox(),stick=b.scrollTop+b.clientHeight>=b.scrollHeight-30;b.replaceChildren(...(S.chat[S.cur]||[]).map(chatLine));if(stick||!b.dataset.init){b.scrollTop=b.scrollHeight;b.dataset.init=1}}
+function sendChat(){const i=$('#chatIn'),t=i.value.trim();if(!t)return;api('/api/chat',{bot:S.cur,text:t}).then(r=>{if(r&&r.ok)i.value='';else if(r)toast(r.error||'Gagal')})}
+
+let gf='all';
+function renderGrief(){
+  const kinds=[['all','Semua'],['grief','Grief'],['explosion','Ledakan/TNT'],['weapon','Senjata custom']];
+  $('#griefChips').replaceChildren(...kinds.map(([k,l])=>h('span',{class:'chip'+(gf===k?' on':''),on:{click:()=>{gf=k;renderGrief()}}},l)));
+  const m=e=>gf==='all'||(gf==='grief'&&e.type==='grief')||(gf==='explosion'&&(e.type==='explosion'||/explosion|tnt/.test(e.kind||'')))||(gf==='weapon'&&e.type==='custom_weapon');
+  fill($('#griefList'),S.events.filter(e=>GRIEF.has(e.type)&&m(e)).slice(-120).reverse(),'Belum ada kejadian.');
+}
+
+function renderWl(){
+  $('#wlList').replaceChildren(...S.wl.map(n=>h('span',{},n,h('button',{class:'d',title:'hapus',on:{click:()=>wl('remove',n)}},'×'))));
+  $('#nfInfo').textContent=S.notify.enabled?'Discord/Telegram aktif.':'Belum diatur. Isi discordWebhook / telegramToken di config.json lalu restart.';
+}
+const wl=async(action,name)=>{const r=await api('/api/whitelist',{action,name});if(r&&r.ok)toast(action==='add'?`${name} ditambahkan ke whitelist`:`${name} dihapus`);else if(r)toast(r.error)};
+
+function render(){
+  if(view==='over')renderOver();else if(view==='near')renderNear();else if(view==='hist')loadHist();else if(view==='tab')renderTab();else if(view==='chat')renderChat();else if(view==='grief')renderGrief();else if(view==='wl')renderWl();
+}
+function selRender(){const s=$('#botSel');s.replaceChildren(...S.bots.map(b=>h('option',{value:b.name,selected:b.name===S.cur?'':null},b.name)));const l=$('#lgBot');if(l.options.length<=1)S.bots.forEach(b=>l.append(h('option',{value:b.name},b.name)))}
+
+/* ---------- logs ---------- */
+async function loadLogs(){const q=new URLSearchParams({date:$('#lgDate').value,type:$('#lgType').value,bot:$('#lgBot').value,q:$('#lgQ').value,limit:300});
+  const r=await api('/api/logs?'+q);if(!r)return;const sel=$('#lgDate');if(sel.options.length!==r.days.length){const cur=sel.value;sel.replaceChildren(...r.days.map(d=>h('option',{value:d},d)));if(cur)sel.value=cur}
+  fill($('#lgList'),r.events,'Tidak ada log untuk filter ini.')}
+
+/* ---------- SSE ---------- */
+function connect(){
+  const es=new EventSource('/api/stream');
+  es.onopen=()=>{$('#conn').textContent='live';$('#conn').style.color='var(--ok)'};
+  es.onerror=()=>{$('#conn').textContent='putus, mencoba lagi…';$('#conn').style.color='var(--warn)'};
+  es.addEventListener('init',e=>{const d=JSON.parse(e.data);Object.assign(S,{bots:d.bots,players:d.players,tab:d.tab,chat:d.chat,events:d.events,wl:d.wl,notify:d.notify});if(!S.cur||!S.bots.some(b=>b.name===S.cur))S.cur=S.bots[0]&&S.bots[0].name;sys(d.sys);selRender();render();loadLogs()});
+  es.addEventListener('event',e=>{const ev=JSON.parse(e.data);
+    if(ev.type==='chat'||ev.type==='sent'){const a=S.chat[ev.bot]||(S.chat[ev.bot]=[]);a.push({ts:ev.ts,text:ev.text,me:ev.type==='sent'});if(a.length>200)a.shift();if(view==='chat'&&ev.bot===S.cur)renderChat();return}
+    S.events.push(ev);if(S.events.length>400)S.events.shift();
+    if(GRIEF.has(ev.type)&&view!=='grief'){unseen++;buildNav()}
+    if(ev.alert&&(GRIEF.has(ev.type)||ev.type==='enter')){const dd=desc(ev);toast(`${dd.i} ${dd.actor?dd.actor+': ':''}${dd.t}`)}
+    if(view==='over'||view==='grief')render();else if(view==='near')renderNear()});
+  es.addEventListener('players',e=>{const d=JSON.parse(e.data);S.players[d.bot]=d;if(view==='near'&&d.bot===S.cur)renderNear();if(view==='tab'&&d.bot===S.cur)renderTab()});
+  es.addEventListener('tab',e=>{const d=JSON.parse(e.data);S.tab[d.bot]=d;if(view==='tab'&&d.bot===S.cur)renderTab()});
+  es.addEventListener('status',e=>{const s=JSON.parse(e.data),i=S.bots.findIndex(b=>b.name===s.name);if(i>=0)S.bots[i]=s;if(view==='over')cardsRender()});
+  es.addEventListener('statusAll',e=>{S.bots=JSON.parse(e.data);if(view==='over')cardsRender()});
+  es.addEventListener('wl',e=>{S.wl=JSON.parse(e.data);if(view==='wl')renderWl();if(view==='grief'||view==='over')render()});
+  es.addEventListener('sys',e=>sys(JSON.parse(e.data)));
+}
+const sys=s=>{if(s)$('#sys').textContent=`RAM bot ${s.rssMB} MB · bebas ${s.freeMB}/${s.totalMB} MB · load ${s.load}`};
+
+/* ---------- init ---------- */
+$('#botSel').onchange=e=>{S.cur=e.target.value;$('#chatBox').dataset.init='';render()};
+$('#chatSend').onclick=sendChat;$('#chatIn').onkeydown=e=>{if(e.key==='Enter')sendChat()};
+$('#wlAdd').onclick=()=>{const i=$('#wlIn');if(i.value.trim()){wl('add',i.value.trim());i.value=''}};$('#wlIn').onkeydown=e=>{if(e.key==='Enter')$('#wlAdd').click()};
+$('#nfTest').onclick=async()=>{const r=await api('/api/notify-test',{});toast(r&&r.ok?'Tes terkirim':(r&&r.error)||'Gagal')};
+$('#hq').oninput=renderHist;$('#hwatch').onchange=renderHist;$('#hrefresh').onclick=loadHist;setInterval(()=>{if(view==='hist')loadHist()},15000);
+$('#lgGo').onclick=loadLogs;$('#logout').onclick=async()=>{await api('/api/logout',{});location.reload()};
+window.addEventListener('resize',()=>{if(view==='near')renderNear()});
+buildNav();show(view);connect();
+</script>
+</body>
+</html>

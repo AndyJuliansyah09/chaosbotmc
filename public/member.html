@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BotMC</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #10151d; color: #e6edf6 }
+body { max-width: 920px; margin: auto; padding: 1.25rem }
+header, .actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap }
+header h1 { margin-right: auto }
+section, article, form { background: #182230; border: 1px solid #344355; border-radius: 12px; padding: 1rem; margin-bottom: 1rem }
+section article, section form { margin: .75rem 0 }
+label { display: block; margin: .5rem 0 }
+button, input, select { font: inherit; padding: .45rem .65rem; border-radius: .4rem; border: 1px solid #52677d }
+button { background: #204367; cursor: pointer }
+a { color: #9ed2ff }
+h2, h3 { margin-top: 0 }
+[hidden] { display: none !important }
+#feedback { overflow-wrap: anywhere; white-space: pre-wrap }
+</style>
+<link rel="stylesheet" href="/assets/glass.css">
+<body class="member">
+<header>
+  <h1 id="title">BotMC</h1>
+  <a id="adminHome" href="/" hidden>Dashboard admin</a>
+  <a id="hdLink" class="btn" href="/viewer" hidden>Prismarine Viewer</a>
+  <button id="logout" hidden>Keluar</button>
+</header>
+<p id="feedback" role="status"></p>
+<main id="main" hidden>
+  <div id="serverHome" hidden>
+    <h1>Home</h1>
+    <div class="home-top">
+      <section><h2>Detail server</h2>
+        <div class="server-id"><img src="/assets/gokil-icon.png" width="64" height="64" alt="Logo Gokilcraft"><div><h3>Gokilcraft</h3><button id="copyGokil" title="Salin alamat server">play.gokilcraft.club <span aria-hidden="true">⧉</span></button><small id="copyMsg" role="status"></small></div></div>
+        <dl><div><dt>Status</dt><dd id="gokilStatus">Memuat…</dd></div><div><dt>Edisi</dt><dd>Java &amp; Bedrock</dd></div><div><dt>Mode</dt><dd>Survival Kingdom</dd></div></dl>
+      </section>
+      <section><header><h2>Pemain online</h2><span id="playerCount"></span></header><div id="homeRoster"><p>Memuat daftar pemain…</p></div></section>
+    </div>
+    <section class="home-activity"><div><h2>Aktivitas pemain</h2><small id="homeTrendInfo"></small></div><canvas id="homeTrend" width="540" height="64" role="img" aria-label="Aktivitas pemain"></canvas></section>
+    <div class="home-lower"><nav id="homeMenu" aria-label="Informasi server"></nav><section><h2 id="homePaneTitle">Log server</h2><div id="homeRows"></div></section></div>
+  </div>
+  <div id="overview" hidden>
+    <h2 id="overviewTitle">Dashboard</h2>
+    <div id="memberStats" aria-label="Ringkasan bot">
+      <div><span>Bot terdaftar</span><strong id="statBots">0</strong></div>
+      <div><span>Bot online</span><strong id="statOnline">0</strong></div>
+      <div><span>Kuota member</span><strong id="statQuota">0</strong></div>
+    </div>
+  </div>
+  <p id="quota" hidden></p>
+  <!-- admin-only -->
+  <section id="admin" hidden>
+    <h2>Member</h2><div id="accounts"></div>
+    <form id="accountForm">
+      <label>ID WhatsApp <input name="id" placeholder="628123456789@c.us" required></label>
+      <label><input name="enabled" type="checkbox" checked> Aktif</label>
+      <label><input name="premium" type="checkbox"> Premium</label>
+      <button>Simpan member</button>
+    </form>
+    <form id="resetForm">
+      <h3>Ubah password server Minecraft</h3>
+      <label>Nama bot <input name="name" required></label>
+      <label>Password baru <input name="password" type="password" autocomplete="new-password" maxlength="128"></label>
+      <button>Simpan password</button>
+    </form>
+  </section>
+  <!-- /admin-only -->
+  <section id="add" hidden>
+    <details><summary>Tambah bot</summary>
+    <form id="addForm">
+      <!-- admin-only -->
+      <label id="ownerField" hidden>Pemilik <input name="owner" placeholder="628123456789@c.us"></label>
+      <!-- /admin-only -->
+      <label>Nama bot <input name="name" required pattern="[A-Za-z0-9_\-]{1,24}"></label>
+      <label>Username Minecraft offline <input name="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" autocomplete="off"></label>
+      <!-- admin-only -->
+      <label for="minecraftServerPassword">Password server Minecraft (opsional) <input id="minecraftServerPassword" name="password" type="password" autocomplete="new-password" maxlength="128"></label>
+      <!-- /admin-only -->
+      <button class="primary">Tambah bot</button>
+    </form></details>
+  </section>
+  <section id="chatPanel" hidden>
+    <div class="list-heading"><h2>Chat Minecraft</h2><label>Bot <select id="chatBot"></select></label></div>
+    <div id="chatMessages" class="member-messages" aria-label="Riwayat chat" tabindex="0"></div>
+    <form id="chatForm" class="member-composer">
+      <label for="chatText" class="sr-only">Pesan chat</label>
+      <input id="chatText" name="text" maxlength="250" placeholder="Tulis pesan Minecraft…" required>
+      <button class="primary">Kirim</button>
+    </form>
+  </section>
+  <section id="utilityPanel" hidden>
+    <div class="list-heading"><h2>Utility</h2><a class="btn" id="utilityHd" href="/viewer">Prismarine Viewer</a></div>
+    <div class="actions">
+      <label>Bot <select id="utilityBot"></select></label>
+      <button id="utilityLoad" type="button">Pemain dan log</button>
+    </div>
+  </section>
+  <section id="profilePanel" hidden>
+    <h2>Profile</h2>
+    <dl class="member-profile">
+      <div><dt>Akun WhatsApp</dt><dd id="profileId">—</dd></div>
+      <div><dt>Jenis akses</dt><dd id="profileTier">—</dd></div>
+      <div><dt>Kuota bot</dt><dd id="profileQuota">—</dd></div>
+    </dl>
+    <button type="button" id="profileLogout">Keluar</button>
+  </section>
+  <section id="botList">
+    <p id="botAccessHint" hidden>Untuk menambah bot, minta link <strong>b!webme</strong> lewat WhatsApp.</p>
+    <div class="list-heading"><h2>Daftar bot</h2><button id="refresh">Segarkan</button></div>
+    <div id="bots"></div>
+  </section>
+  <section id="details" hidden>
+    <h2 id="detailTitle"></h2>
+    <h3>Pemain sekitar</h3><ul id="players"></ul>
+    <h3>Log terakhir</h3><ul id="events"></ul>
+  </section>
+</main>
+<dialog id="areaMap" aria-labelledby="areaMapTitle"><header><h2 id="areaMapTitle">Peta area</h2><button id="closeArea" type="button">Tutup</button></header><p id="areaInfo" role="status"></p><div id="areaSurface" class="bot-radar"></div></dialog>
+<nav id="memberNav" aria-label="Navigasi utama" hidden>
+  <a data-view="home" href="/member?view=home">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z"/></svg>
+    <span>Home</span>
+  </a>
+  <a data-view="chat" href="/member?view=chat">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.6 15.7A8.8 8.8 0 0 0 22 11a9 9 0 0 0-9-9H11a9 9 0 0 0-9 9c0 1.8.5 3.5 1.5 5L2 21l5.2-1.4A9 9 0 0 0 11 20h2c1.5 0 2.9-.4 4.1-1l4.9 2Z"/><path d="M7 9h10M7 13h6"/></svg>
+    <span>Chat</span>
+  </a>
+  <a data-view="bots" href="/member?view=bots">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="4"/><path d="M12 3v4M2 13h2m16 0h2M8.5 13h.01m7 0h.01M9 16.5h6"/></svg>
+    <span>My Bot</span>
+  </a>
+  <a data-view="utility" href="/member?view=utility">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></svg>
+    <span>Utility</span>
+  </a>
+  <a data-view="profile" href="/member?view=profile">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21v-1.5A4.5 4.5 0 0 1 9 15h6a4.5 4.5 0 0 1 4.5 4.5V21Z"/></svg>
+    <span>Profile</span>
+  </a>
+</nav>
+<script src="/assets/home.js"></script>
+<script src="/assets/minimap.js?v=3"></script>
+<script>
+const byId = (id) => document.getElementById(id);
+const formData = (form) => Object.fromEntries(new FormData(form));
+const feedback = (text) => { byId('feedback').textContent = text; };
+
+async function api(url, data) {
+  const response = await fetch(url, data === undefined ? {} : {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-requested-with': 'dash' },
+    body: JSON.stringify(data),
+  });
+  if (response.status === 401 && location.pathname === '/member') {
+    const bots = new URLSearchParams(location.search).get('view') === 'bots';
+    location.replace(bots ? '/bot-login' : '/member-login');
+    throw new Error('Sesi berakhir. Silakan masuk kembali.');
+  }
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || (response.status === 401 ? 'Sesi berakhir. Minta link baru di WhatsApp.' : 'Permintaan gagal.'));
+  return payload;
+}
+
+function append(parent, tag, text) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+async function selectBot(name) {
+  const data = await api('/api/member/bot?name=' + encodeURIComponent(name));
+  byId('detailTitle').textContent = name;
+  const players = byId('players');
+  players.replaceChildren();
+  const nearby = Array.isArray(data.players) ? data.players : data.players?.list || data.players?.players || [];
+  for (const player of nearby) append(players, 'li', (player.name || '?') + (player.dist == null ? '' : ' · ' + player.dist + ' blok'));
+  if (!nearby.length) append(players, 'li', 'Belum ada pemain terdeteksi.');
+  const events = byId('events');
+  events.replaceChildren();
+  for (const event of data.events) {
+    const time = event.ts ? new Date(event.ts).toLocaleString('id-ID') : '';
+    append(events, 'li', [time, event.type, event.text || event.name || event.actor].filter(Boolean).join(' · '));
+  }
+  if (!data.events.length) append(events, 'li', 'Belum ada log.');
+  if (!memberView || (memberView === 'utility' && byId('utilityBot').value === name)) byId('details').hidden = false;
+}
+
+const connected = new Set(['lobby', 'survival', 'fishing', 'manual']);
+const stateLabels = { lobby:'Di lobi', survival:'Online', fishing:'Memancing', manual:'Kontrol manual', connecting:'Menghubungkan', reconnecting:'Menghubungkan ulang', stopped:'Berhenti', banned:'Diblokir server' };
+function addMeter(parent, label, value, kind) {
+  const row = append(parent, 'div', '');
+  row.className = 'bot-meter ' + kind;
+  append(row, 'span', label);
+  const dots = append(row, 'div', '');
+  dots.className = 'bot-meter-dots';
+  dots.setAttribute('aria-hidden', 'true');
+  for (let i = 0; i < 10; i++) {
+    const dot = append(dots, 'i', '');
+    dot.dataset.fill = value >= (i + 1) * 2 ? 'full' : value > i * 2 ? 'half' : 'empty';
+  }
+  const amount = append(row, 'small', value == null ? '—' : value + '/20');
+  amount.setAttribute('aria-label', value == null ? label + ' belum tersedia' : label + ' ' + value + ' dari 20');
+}
+
+function renderEquipment(card, panel, name) {
+  const side = append(card, 'div', '');
+  side.className = 'bot-inspector-side';
+  const main = card.querySelector('.bot-inspector-main');
+  const top = document.createElement('div');
+  main.insertBefore(top, main.querySelector('.bot-inspector-controls'));
+  top.className = 'bot-equipment';
+  const armor = append(top, 'div', '');
+  append(armor, 'h4', 'Armor');
+  const slots = append(armor, 'div', '');
+  slots.className = 'armor-slots';
+  for (const [i, slot] of ['Helm', 'Dada', 'Celana', 'Sepatu'].entries()) {
+    const box = append(slots, 'div', '');
+    append(box, 'small', slot);
+    append(box, 'span', panel.armor[i] || '—');
+    box.title = panel.armor[i] || slot + ' kosong';
+  }
+  const skin = append(top, 'div', '');
+  skin.className = 'bot-skin';
+  append(skin, 'h4', 'Skin');
+  if (panel.skin) {
+    const image = append(skin, 'img', '');
+    image.alt = 'Kepala skin ' + panel.skin;
+    image.width = 48;
+    image.height = 48;
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    image.onerror = () => image.replaceWith(document.createTextNode('—'));
+    image.src = 'https://minotar.net/helm/' + encodeURIComponent(panel.skin) + '/48';
+  } else append(skin, 'span', '—');
+  const radar = append(side, 'div', '');
+  radar.className = 'bot-radar';
+  append(radar, 'h4', 'Peta medan');
+  if (!panel.mapReady) {
+    append(radar, 'p', 'Peta tersedia saat bot tersambung.');
+    return;
+  }
+  watchAreaMap(radar, name);
+}
+
+const views = new Set(['home', 'chat', 'bots', 'utility', 'profile']);
+let memberView = null;
+let chatRender = '';
+let lastBots = '';
+
+function fillBotSelect(id, bots, preferred) {
+  const select = byId(id);
+  const name = select.value || preferred;
+  const names = bots.map((bot) => bot.name);
+  if (JSON.stringify([...select.options].map((option) => option.value)) !== JSON.stringify(names)) {
+    select.replaceChildren(...names.map((value) => new Option(value, value)));
+  }
+  if (names.includes(name)) select.value = name;
+  select.disabled = !names.length;
+}
+
+async function loadChat() {
+  const bot = byId('chatBot').value;
+  const output = byId('chatMessages');
+  const messages = bot ? (await api('/api/member/chat?bot=' + encodeURIComponent(bot))).messages : [];
+  if (memberView !== 'chat' || bot !== byId('chatBot').value) return;
+  const signature = JSON.stringify([bot, messages]);
+  if (signature === chatRender) return;
+  const atEnd = chatRender === '' || output.scrollHeight - output.scrollTop - output.clientHeight < 36;
+  chatRender = signature;
+  output.replaceChildren();
+  if (!messages.length) append(output, 'p', bot ? 'Belum ada pesan untuk bot ini.' : 'Belum ada bot untuk chat.');
+  for (const message of messages) {
+    const row = append(output, 'div', '');
+    row.className = message.me ? 'chat-entry own' : 'chat-entry';
+    append(row, 'time', new Date(message.ts).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }));
+    append(row, 'span', message.text);
+  }
+  if (atEnd) output.scrollTop = output.scrollHeight;
+}
+
+async function refresh() {
+  const params = new URLSearchParams(location.search);
+  const requested = params.get('view');
+  const panel = requested === 'bots' || !requested;
+  const data = await api('/api/member/status' + (panel ? '?view=bots' : ''));
+  const admin = data.menu === 'admin';
+  const alt = data.menu === 'alt';
+  memberView = admin ? null : views.has(requested) ? requested : requested === 'dashboard' || !alt ? 'home' : 'bots';
+  const showBots = admin || memberView === 'bots';
+  byId('serverHome').hidden = memberView !== 'home';
+  document.body.classList.toggle('member-app', !admin);
+  document.body.dataset.view = memberView || 'admin';
+  byId('title').textContent = admin ? 'BotMC · Admin' : 'BotMC';
+  byId('memberNav').hidden = admin;
+  byId('overview').hidden = admin || !showBots;
+  byId('quota').hidden = !admin;
+  byId('overviewTitle').textContent = memberView === 'bots' ? 'My Bot' : 'Dashboard';
+  for (const tab of byId('memberNav').querySelectorAll('[data-view]')) {
+    if (tab.dataset.view === memberView) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  byId('botList').hidden = !showBots;
+  byId('botAccessHint').hidden = memberView !== 'bots' || alt;
+  byId('chatPanel').hidden = memberView !== 'chat';
+  byId('utilityPanel').hidden = memberView !== 'utility';
+  byId('profilePanel').hidden = memberView !== 'profile';
+  if (memberView === 'chat') {
+    fillBotSelect('chatBot', data.bots, params.get('bot'));
+    const activeChatBot = data.bots.find((bot) => bot.name === byId('chatBot').value);
+    const canSend = activeChatBot && connected.has(activeChatBot.state);
+    byId('chatText').disabled = !canSend;
+    byId('chatForm').querySelector('button').disabled = !canSend;
+    await loadChat();
+  }
+  if (memberView === 'utility') {
+    fillBotSelect('utilityBot', data.bots, params.get('bot'));
+    byId('utilityLoad').disabled = !byId('utilityBot').value;
+    updateUtilityLink();
+    if (params.get('bot') && byId('details').hidden && byId('utilityBot').value) await selectBot(byId('utilityBot').value);
+  }
+  if (memberView === 'profile') {
+    byId('profileId').textContent = data.profile?.id || '—';
+    byId('profileTier').textContent = data.profile?.premium ? 'Premium' : 'Member';
+    byId('profileQuota').textContent = data.bots.length + ' dari ' + data.maxPerMember;
+  }
+  byId('statBots').textContent = data.bots.length;
+  byId('statOnline').textContent = data.bots.filter((bot) => connected.has(bot.state)).length;
+  byId('statQuota').textContent = data.maxPerMember;
+  byId('logout').hidden = !admin;
+  byId('hdLink').hidden = !admin;
+  byId('main').hidden = false;
+  if (admin) byId('admin').hidden = false;
+  byId('adminHome').hidden = !admin;
+  byId('add').hidden = !admin && (memberView !== 'bots' || !alt);
+  if (admin) byId('ownerField').hidden = false;
+  byId('quota').textContent = 'Kuota tiap member ' + data.maxPerMember + ' bot · Batas total ' + data.maxBots + ' bot';
+  const accounts = byId('accounts');
+  accounts?.replaceChildren();
+  for (const account of (admin ? data.accounts : []) || []) {
+    const button = append(accounts, 'button', account.id + (account.enabled === false ? ' · Nonaktif' : '') + (account.premium ? ' · Premium' : ''));
+    button.onclick = () => {
+      const fields = byId('accountForm').elements;
+      fields.id.value = account.id;
+      fields.enabled.checked = account.enabled !== false;
+      fields.premium.checked = !!account.premium;
+    };
+  }
+  if (memberView === 'home') {
+    try { renderServerHome(await api('/api/member/home'), data.bots); }
+    catch (error) { feedback(error.message); }
+    return;
+  }
+  const signature = JSON.stringify(data.bots.map(({ name, state, fishing, owner, auth, username, health, food, panel, caught, lastError }) => [name, state, fishing, owner, auth, username, health, food, panel, caught, lastError]));
+  if (signature === lastBots) return;
+  lastBots = signature;
+  const bots = byId('bots');
+  bots.replaceChildren();
+  if (!data.bots.length) {
+    const empty = append(bots, 'p', alt ? 'Belum ada bot. Tambahkan bot dari menu Bot Saya.' : 'Belum ada bot di akun Anda.');
+    empty.className = 'member-empty';
+  }
+  for (const bot of data.bots) {
+    const card = append(bots, 'article', '');
+    const hasPanel = memberView === 'bots' && !!bot.panel;
+    const left = hasPanel ? append(card, 'div', '') : card;
+    if (hasPanel) { card.className = 'bot-inspector'; left.className = 'bot-inspector-main'; }
+    const head = append(left, 'div', '');
+    head.className = 'bot-heading';
+    append(head, 'h3', hasPanel ? bot.panel.skin || bot.name : bot.name);
+    const status = append(head, 'span', stateLabels[bot.state] || bot.state);
+    status.className = 'bot-state';
+    status.dataset.online = String(connected.has(bot.state));
+    append(left, 'p', [bot.auth === 'offline' ? 'Offline' : 'Login lama dinonaktifkan', hasPanel && bot.name !== bot.panel.skin ? bot.name : !hasPanel ? bot.username : null, bot.owner].filter(Boolean).join(' · '));
+    const controls = hasPanel ? append(left, 'div', '') : left;
+    if (hasPanel) {
+      addMeter(left, 'Darah', bot.health, 'health');
+      addMeter(left, 'Hunger', bot.food, 'hunger');
+      controls.className = 'bot-inspector-controls';
+      left.append(controls);
+      append(controls, 'h4', 'Kontrol bot');
+      append(controls, 'p', bot.caught + ' tangkapan');
+      if (bot.lastError) append(controls, 'p', bot.lastError);
+      renderEquipment(card, bot.panel, bot.name);
+    } else if (!admin && bot.health != null) {
+      append(left, 'p', 'HP ' + bot.health + ' · Lapar ' + (bot.food ?? '—'));
+    }
+    const actions = append(controls, 'div', '');
+    actions.className = 'actions';
+    const active = connected.has(bot.state) || ['connecting','reconnecting'].includes(bot.state);
+    const choices = active ? [['stop', 'Jeda'], ['restart', 'Restart']] : bot.auth === 'offline' ? [['start', 'Sambungkan']] : [];
+    if (active) choices.push([bot.fishing ? 'fish-off' : 'fish-on', bot.fishing ? 'Jeda pancing' : 'Mulai pancing']);
+    for (const [action, label] of choices) {
+      const button = append(actions, 'button', label);
+      if (action === 'start') button.className = 'primary';
+      button.onclick = async () => {
+        button.disabled = true;
+        try { await api('/api/member/control', { name: bot.name, action }); feedback(''); await refresh(); }
+        catch (error) { feedback(error.message); }
+        finally { button.disabled = false; }
+      };
+    }
+    if (admin) {
+      append(actions, 'button', 'Pemain dan log').onclick = () => selectBot(bot.name).catch((error) => feedback(error.message));
+    } else {
+      const details = append(actions, 'a', 'Pemain dan log');
+      details.className = 'btn';
+      details.href = '/member?view=utility&bot=' + encodeURIComponent(bot.name);
+    }
+    if (!admin && connected.has(bot.state)) {
+      const view = append(actions, 'a', 'Prismarine Viewer');
+      view.className = 'btn';
+      view.href = '/viewer?bot=' + encodeURIComponent(bot.name);
+    }
+  }
+}
+
+function submit(id, handle) {
+  byId(id)?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try { await handle(form); }
+    catch (error) { feedback(error.message); }
+    finally { button.disabled = false; }
+  });
+}
+
+submit('addForm', async (form) => {
+  const data = await api('/api/member/add', formData(form));
+  form.reset();
+  feedback('Bot ' + data.name + ' ditambahkan. Pilih sambungkan pada kartu bot.');
+  await refresh();
+});
+submit('accountForm', async (form) => {
+  const data = formData(form);
+  for (const key of ['enabled', 'premium']) data[key] = form.elements[key].checked;
+  await api('/api/member/account', data);
+  feedback('Member disimpan.');
+  await refresh();
+});
+submit('resetForm', async (form) => {
+  await api('/api/member/reset-password', formData(form));
+  form.reset();
+  feedback('Password server disimpan. Restart bot untuk memakai password baru.');
+});
+byId('refresh').onclick = () => refresh().catch((error) => feedback(error.message));
+async function logout() {
+  try { await api('/api/logout', {}); location.replace('/'); }
+  catch (error) { feedback(error.message); }
+}
+byId('logout').onclick = byId('profileLogout').onclick = logout;
+function updateUtilityLink() {
+  const name = byId('utilityBot').value;
+  byId('utilityHd').href = name ? '/viewer?bot=' + encodeURIComponent(name) : '/viewer';
+}
+byId('utilityBot').onchange = () => { updateUtilityLink(); byId('details').hidden = true; };
+byId('utilityLoad').onclick = () => selectBot(byId('utilityBot').value).catch((error) => feedback(error.message));
+byId('chatBot').onchange = () => {
+  chatRender = '';
+  byId('chatMessages').replaceChildren();
+  byId('chatText').value = '';
+  refresh().catch((error) => feedback(error.message));
+};
+submit('chatForm', async (form) => {
+  const bot = byId('chatBot').value;
+  const text = form.elements.text.value;
+  await api('/api/member/chat', { bot, text });
+  if (bot === byId('chatBot').value && form.elements.text.value === text) form.elements.text.value = '';
+  feedback('');
+  await loadChat();
+});
+refresh().then(() => {
+  const timer = setInterval(() => refresh().catch((error) => { clearInterval(timer); feedback(error.message); }), 5000);
+}).catch((error) => feedback(error.message));
+</script>
+</html>
+

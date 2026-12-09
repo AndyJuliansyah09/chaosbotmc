@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masuk Admin · BotMC</title>
+<link rel="stylesheet" href="/assets/glass.css">
+<body class="auth-page">
+<form id="login" class="auth-card">
+  <div class="auth-heading">
+    <span class="auth-brand">BotMC</span>
+    <h1>Masuk ke admin BotMC</h1>
+  </div>
+  <label for="password">Password admin</label>
+  <div class="auth-field with-toggle">
+    <input id="password" name="password" type="password" placeholder="Password admin BotMC" autocomplete="current-password" required>
+    <button class="auth-toggle" type="button" aria-controls="password" aria-pressed="false" aria-label="Tampilkan password" title="Tampilkan password"></button>
+  </div>
+  <p id="error" class="error" role="alert"></p>
+  <button class="primary">Masuk</button>
+</form>
+<script>
+const form = document.getElementById('login');
+const toggle = form.querySelector('.auth-toggle');
+toggle.addEventListener('click', () => {
+  const visible = form.elements.password.type === 'password';
+  form.elements.password.type = visible ? 'text' : 'password';
+  const label = visible ? 'Sembunyikan password' : 'Tampilkan password';
+  toggle.title = label;
+  toggle.setAttribute('aria-label', label);
+  toggle.setAttribute('aria-pressed', String(visible));
+});
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = form.querySelector('button.primary');
+  const error = document.getElementById('error');
+  button.disabled = true;
+  error.textContent = '';
+  try {
+    const r = await fetch('/api/login', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-requested-with': 'dash' },
+      body: JSON.stringify({ password: form.elements.password.value }) });
+    if (r.ok) {
+      location.replace(location.pathname === '/login' ? '/' : '/' + location.hash);
+      return;
+    }
+    const data = await r.json();
+    error.textContent = data.error || 'Gagal masuk.';
+  } catch (_) { error.textContent = 'Dashboard tidak dapat dihubungi.'; }
+  finally { button.disabled = false; }
+});
+</script>
+</body>
+</html>
+
