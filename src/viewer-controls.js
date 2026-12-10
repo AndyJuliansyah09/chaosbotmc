@@ -27,6 +27,20 @@ function targetAtCursor(bot, eye, ray, block) {
   return target;
 }
 
+function describeItem(session, itemIcon, item) {
+  const info = itemInfo(item);
+  return info && {
+    icon: session.customIcon?.(info) || itemIcon(session.bot.version, item.name),
+    title: info.label, count: item.count,
+    wear: item.maxDurability ? 1 - (item.durabilityUsed || 0) / item.maxDurability : null,
+  };
+}
+
+function hotbarItems(session, itemIcon) {
+  return Array.from({ length: 9 }, (_, i) =>
+    describeItem(session, itemIcon, session.bot.inventory?.slots[36 + i]));
+}
+
 function attachControls(socket, session, valid, itemIcon) {
   const bot = session.bot;
   let state = 'off';
@@ -59,11 +73,7 @@ function attachControls(socket, session, valid, itemIcon) {
   }
 
   function itemData(item) {
-    const info = itemInfo(item);
-    return info && {
-      icon: session.customIcon?.(info) || itemIcon(bot.version, item.name), title: info.label, count: item.count,
-      wear: item.maxDurability ? 1 - (item.durabilityUsed || 0) / item.maxDurability : null,
-    };
+    return describeItem(session, itemIcon, item);
   }
 
   function sendWindow() {
@@ -239,10 +249,7 @@ function attachControls(socket, session, valid, itemIcon) {
   });
 
   function hud() {
-    const items = Array.from({ length: 9 }, (_, i) => {
-      const item = bot.inventory.slots[36 + i];
-      return itemData(item);
-    });
+    const items = hotbarItems(session, itemIcon);
     const data = { items, selected: bot.quickBarSlot, health: bot.health, food: bot.food };
     const signature = JSON.stringify(data);
     if (signature !== previousHud) {
@@ -268,4 +275,4 @@ function attachControls(socket, session, valid, itemIcon) {
   });
 }
 
-module.exports = { attachControls };
+module.exports = { attachControls, hotbarItems };

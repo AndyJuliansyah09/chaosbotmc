@@ -35,7 +35,7 @@ h2, h3 { margin-top: 0 }
         <div class="server-id"><img src="/assets/gokil-icon.png" width="64" height="64" alt="Logo Gokilcraft"><div><h3>Gokilcraft</h3><button id="copyGokil" title="Salin alamat server">play.gokilcraft.club <span aria-hidden="true">⧉</span></button><small id="copyMsg" role="status"></small></div></div>
         <dl><div><dt>Status</dt><dd id="gokilStatus">Memuat…</dd></div><div><dt>Edisi</dt><dd>Java &amp; Bedrock</dd></div><div><dt>Mode</dt><dd>Survival Kingdom</dd></div></dl>
       </section>
-      <section><header><h2>Pemain online</h2><span id="playerCount"></span></header><div id="homeRoster"><p>Memuat daftar pemain…</p></div></section>
+      <section><header><h2>Pemain terpantau</h2><span id="playerCount"></span></header><div id="homeRoster"><p>Memuat daftar pemain…</p></div></section>
     </div>
     <section class="home-activity"><div><h2>Aktivitas pemain</h2><small id="homeTrendInfo"></small></div><canvas id="homeTrend" width="540" height="64" role="img" aria-label="Aktivitas pemain"></canvas></section>
     <div class="home-lower"><nav id="homeMenu" aria-label="Informasi server"></nav><section><h2 id="homePaneTitle">Log server</h2><div id="homeRows"></div></section></div>
@@ -83,12 +83,14 @@ h2, h3 { margin-top: 0 }
   </section>
   <section id="chatPanel" hidden>
     <div class="list-heading"><h2>Chat Minecraft</h2><label>Bot <select id="chatBot"></select></label></div>
+    <button id="chatOlder" type="button" hidden>Muat pesan sebelumnya</button>
     <div id="chatMessages" class="member-messages" aria-label="Riwayat chat" tabindex="0"></div>
     <form id="chatForm" class="member-composer">
       <label for="chatText" class="sr-only">Pesan chat</label>
       <input id="chatText" name="text" maxlength="250" placeholder="Tulis pesan atau /command…" required>
       <button class="primary">Kirim</button>
     </form>
+    <p id="guestChatHint" hidden>Chat publik dari bot yang dipilih. Masuk lewat <a href="/bot-login">My Bot</a> untuk mengirim pesan.</p>
     <p id="chatFeedback" role="status"></p>
   </section>
   <section id="utilityPanel" hidden>
@@ -142,7 +144,8 @@ h2, h3 { margin-top: 0 }
 </nav>
 <script src="/assets/home.js"></script>
 <script src="/assets/minecraft-chat.js?v=3"></script>
-<script src="/assets/minimap.js?v=4"></script>
+<script src="/assets/member-chat.js"></script>
+<script src="/assets/minimap.js"></script>
 <script>
 const byId = (id) => document.getElementById(id);
 const formData = (form) => Object.fromEntries(new FormData(form));
@@ -155,8 +158,7 @@ async function api(url, data) {
     body: JSON.stringify(data),
   });
   if (response.status === 401 && location.pathname === '/member') {
-    const bots = new URLSearchParams(location.search).get('view') === 'bots';
-    location.replace(bots ? '/bot-login' : '/member-login');
+    location.replace('/bot-login');
     throw new Error('Sesi berakhir. Silakan masuk kembali.');
   }
   const payload = await response.json();
@@ -266,7 +268,7 @@ function renderEquipment(card, panel, name) {
 
 const views = new Set(['home', 'chat', 'bots', 'utility', 'profile']);
 let memberView = null;
-let chatRender = '';
+const memberChat = createMemberChat(byId('chatMessages'), byId('chatOlder'), byId('chatFeedback'));
 let lastBots = '';
 
 function fillBotSelect(id, bots, preferred) {
@@ -280,27 +282,38 @@ function fillBotSelect(id, bots, preferred) {
   select.disabled = !names.length;
 }
 
-async function loadChat() {
-  const bot = byId('chatBot').value;
-  const output = byId('chatMessages');
-  const messages = bot ? (await api('/api/member/chat?bot=' + encodeURIComponent(bot))).messages : [];
-  if (memberView !== 'chat' || bot !== byId('chatBot').value) return;
-  const signature = JSON.stringify([bot, messages]);
-  if (signature === chatRender) return;
-  const atEnd = chatRender === '' || output.scrollHeight - output.scrollTop - output.clientHeight < 36;
-  chatRender = signature;
-  output.replaceChildren();
-  if (!messages.length) append(output, 'p', bot ? 'Belum ada pesan untuk bot ini.' : 'Belum ada bot untuk chat.');
-  for (const message of messages) {
-    const row = append(output, 'div', '');
-    row.className = message.me ? 'chat-entry own' : 'chat-entry';
-    append(row, 'time', new Date(message.ts).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }));
-    renderMinecraftChat(append(row, 'span', ''), message);
-  }
-  if (atEnd) output.scrollTop = output.scrollHeight;
+function loadChat() {
+  memberChat.select(byId('chatBot').value, document.body.dataset.guest === 'true');
 }
 
 async function refresh() {
+  if (document.body.dataset.guest === 'true') {
+    const requested = new URLSearchParams(location.search).get('view');
+    memberView = requested === 'chat' ? 'chat' : 'home';
+    document.body.dataset.view = memberView;
+    byId('serverHome').hidden = memberView !== 'home';
+    byId('botList').hidden = true;
+    byId('chatPanel').hidden = memberView !== 'chat';
+    byId('chatForm').hidden = true;
+    byId('guestChatHint').hidden = false;
+    byId('main').hidden = false;
+    const nav = byId('memberNav');
+    nav.hidden = false;
+    for (const link of nav.querySelectorAll('[data-view]')) {
+      link.hidden = !['home', 'chat', 'bots'].includes(link.dataset.view);
+      if (link.dataset.view === memberView) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    const home = await api('/api/member/home');
+    if (memberView === 'chat') {
+      const bots = home.fleet.slice().sort((a,b) => Number(connected.has(b.state)) - Number(connected.has(a.state)));
+      fillBotSelect('chatBot', bots);
+      await loadChat();
+    } else {
+      renderServerHome(home, true);
+    }
+    return;
+  }
   const params = new URLSearchParams(location.search);
   const requested = params.get('view');
   const panel = requested === 'bots' || !requested;
@@ -368,7 +381,7 @@ async function refresh() {
     };
   }
   if (memberView === 'home') {
-    try { renderServerHome(await api('/api/member/home'), data.bots); }
+    try { renderServerHome(await api('/api/member/home')); }
     catch (error) { feedback(error.message); }
     return;
   }
@@ -514,10 +527,9 @@ function updateUtilityLink() {
 byId('utilityBot').onchange = () => { updateUtilityLink(); byId('details').hidden = true; };
 byId('utilityLoad').onclick = () => selectBot(byId('utilityBot').value).catch((error) => feedback(error.message));
 byId('chatBot').onchange = () => {
-  chatRender = '';
-  byId('chatMessages').replaceChildren();
   byId('chatText').value = '';
-  refresh().catch((error) => feedback(error.message));
+  loadChat();
+  if (document.body.dataset.guest !== 'true') refresh().catch(error => feedback(error.message));
 };
 submit('chatForm', async (form) => {
   const bot = byId('chatBot').value;

@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'botmc',
-      script: 'index.js',
+      script: 'launch-hybrid.cjs',
       node_args: '--max-old-space-size=384', // batasi heap V8
       max_memory_restart: '650M', // restart jika total memori proses melewati ini
       autorestart: true,

@@ -12,7 +12,7 @@ if (/^[\w-]{43}$/.test(token)) {
   submit.hidden = false;
 } else {
   document.getElementById('loginHint').textContent =
-    'Kirim ' + (botLogin ? 'b!webme' : 'b!web') + ' di WhatsApp untuk mendapatkan link masuk.';
+    'Kirim b!webme atau b!mybot di WhatsApp untuk mendapatkan tautan masuk pribadi.';
 }
 
 login.addEventListener('submit', async event => {

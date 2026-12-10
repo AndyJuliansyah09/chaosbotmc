@@ -5,7 +5,7 @@ const path = require('node:path');
 const { FILE } = require('./config');
 const tcpDns = require('minecraft-protocol/src/client/tcp_dns');
 const { attachResourceIcons } = require('./resource-icons');
-const { formatMinecraftChat } = require('./minecraft-chat');
+const { formatMinecraftChat, isPublicMinecraftChat } = require('./minecraft-chat');
 const { attachTab, attachWatch } = require('./monitor');
 const { startFishing } = require('./fishing');
 const { goToSurvival } = require('./lobby');
@@ -95,7 +95,8 @@ class Session {
       const styledComponent = component.unsigned || component;
       const { text: msg, styled } = formatMinecraftChat(styledComponent.json, bot.registry.language);
       const plain = this.redactPassword(msg);
-      this.inst.chat(plain, plain === msg ? styled : undefined);
+      const publicChat = this.booted && plain === msg && isPublicMinecraftChat(server.host, plain, styledComponent.json);
+      this.inst.chat(plain, plain === msg ? styled : undefined, publicChat);
       if (pos === 'system') this.handleAuth(msg);
     });
     bot.on('kicked', (reason) => {

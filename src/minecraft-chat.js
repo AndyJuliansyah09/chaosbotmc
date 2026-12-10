@@ -61,4 +61,28 @@ function readStyle(node, parent) {
   return style;
 }
 
-module.exports = { formatMinecraftChat };
+const gokilHosts = new Set(['play.gokilcraft.club', 'gracia.gokilcraft.club', 'gokilcraft.club']);
+const publicMessageKeys = new Set([
+  'chat.type.text', 'chat.type.announcement', 'multiplayer.player.joined',
+  'multiplayer.player.left', 'chat.type.advancement.task',
+  'chat.type.advancement.goal', 'chat.type.advancement.challenge',
+]);
+const gokilPublicFormats = [
+  /^\[GC\] \[[-\w ]{1,24}\] [^\r\n:]+: [^\r\n]+$/,
+  /^(?:\uF100 +(?:\[[\w-]{1,24}\] +){1,2})?\.?\w{1,16} +[\uE500-\uE50F]\u27A5 +[^\r\n]+$/u,
+  /^\[ClearLag\] (?:Warning Ground items will be removed|Removed \d+ Entities!)/,
+  /^\[Vote\] Thanks \w{1,16} for voting on /,
+  /^\[Auction\] \.?\w{1,16} is selling .+ for /,
+  /^\[Bounty\] (?:There is a |WANTED \.?\w{1,16} placed a )\$/,
+  /^\[Server\] [^\r\n]+$/,
+  /^\.?\w{1,16} (?:joined the game|left the game|has (?:made the advancement|reached the goal|completed the challenge) \[[^\r\n]+\])$/,
+];
+
+function isPublicMinecraftChat(host, text, component) {
+  if (typeof text !== 'string' || text.includes('[disembunyikan]')) return false;
+  if (publicMessageKeys.has(component?.translate)) return true;
+  return gokilHosts.has(String(host).toLowerCase()) &&
+    gokilPublicFormats.some(pattern => pattern.test(text.trim()));
+}
+
+module.exports = { formatMinecraftChat, isPublicMinecraftChat };

@@ -96,10 +96,37 @@ function startCleanup(days) {
 const listDays = () =>
   fs.readdirSync(LOGS).map((f) => f.replace('.jsonl', '')).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse();
 
+async function* readChatDay(date, bot) {
+  if (date === dayStr()) flush(true);
+  const file = path.join(LOGS, date + '.jsonl');
+  const lines = readline.createInterface({ input:fs.createReadStream(file), crlfDelay:Infinity });
+  try {
+    for await (const line of lines) {
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event.bot === bot && (event.type === 'chat' || event.type === 'sent')) yield event;
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
 async function queryLogs({ date, type, bot, q, limit }) {
   date = /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : dayStr();
   limit = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 500);
   if (date === dayStr()) flush(true);
+  if (process.env.BOTMC_BACKEND_TOKEN) {
+    const params = new URLSearchParams({ date, limit: String(limit) });
+    if (type) params.set('type', type);
+    if (bot) params.set('bot', bot);
+    if (q) params.set('q', String(q).toLowerCase().slice(0, 80));
+    const response = await fetch('http://127.0.0.1:3017/logs?' + params, {
+      headers: { 'x-botmc-token': process.env.BOTMC_BACKEND_TOKEN },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new Error('Backend riwayat HTTP ' + response.status);
+    return response.json();
+  }
   const f = path.join(LOGS, date + '.jsonl');
   const out = [];
   if (!fs.existsSync(f)) return out;
@@ -122,5 +149,5 @@ for (const sig of ['exit']) process.on(sig, () => { try { flush(true); } catch (
 
 module.exports = {
   isWhitelisted, listWhitelist, addWhitelist, removeWhitelist, setOwn,
-  logEvent, onEvent, recent, flush, startCleanup, listDays, queryLogs, NAME_RE,
+  logEvent, onEvent, recent, flush, startCleanup, dayStr, listDays, readChatDay, queryLogs, NAME_RE,
 };

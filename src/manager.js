@@ -81,10 +81,11 @@ class BotInstance {
 
   emitEvent(ev) { ev.bot = this.name; this.store.logEvent(ev); }
 
-  chat(text, styled) {
+  chat(text, styled, publicChat = false) {
     const visibleText = String(text ?? '').slice(0, 400);
     if (!visibleText.replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu, '')) return;
     const e = { ts: Date.now(), text: visibleText, styled: styled?.slice(0, 1600) };
+    if (publicChat) e.publicChat = true;
     this.chatBuf.push(e);
     if (this.chatBuf.length > 200) this.chatBuf.shift();
     this.emitEvent({ type: 'chat', ...e });

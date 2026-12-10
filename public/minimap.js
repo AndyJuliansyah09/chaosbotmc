@@ -156,11 +156,12 @@ const mountMinimap = (() => {
     }, {passive:false});
     const foot = append(host,'div','');
     foot.className = 'map-footer';
-    const line = append(foot,'small',['X','Y','Z'].map(k => k + ' ' + Math.floor(data.center[k.toLowerCase()])).join('   '));
-    line.title = 'Koordinat bot';
+    const line = append(foot,'small','');
+    line.title = 'Koordinat blok dan dimensi bot';
     const file = append(foot,'input','');
     file.type = 'file'; file.accept = '.txt'; file.hidden = true;
     const pick = append(foot,'button','Impor waypoint');
+    pick.hidden = !!data.publicView;
     pick.type = 'button'; pick.title = 'Pilih berkas waypoint Xaero (.txt) untuk dimensi ini';
     pick.onclick = () => file.click();
     const msg = append(host,'small',state.message);
@@ -185,6 +186,9 @@ const mountMinimap = (() => {
     };
 
     function paint() {
+      const { x, y, z } = data.center;
+      const location = 'X ' + Math.floor(x) + '   Y ' + Math.floor(y) + '   Z ' + Math.floor(z) + '   |   ' + data.terrain.dimension;
+      if (line.textContent !== location) line.textContent = location;
       const {size, x0, z0, palette, textures, tints, tiles:ids, levels} = data.terrain;
       const span = spans[state.zoom];
       const side = Math.max(256, Math.min(1536, Math.round((frame.clientWidth || 440) * Math.max(2, devicePixelRatio || 1))));
@@ -241,7 +245,7 @@ const mountMinimap = (() => {
   };
 })();
 
-function watchAreaMap(host, name, info = append(host, 'p', 'Memuat radius 8 chunk…')) {
+function watchAreaMap(host, name, info = append(host, 'p', 'Memuat radius 8 chunk…'), endpoint = '/api/member/area-map') {
   const surface = append(host, 'div', '');
   info.setAttribute('role', 'status');
   const controller = new AbortController();
@@ -249,12 +253,13 @@ function watchAreaMap(host, name, info = append(host, 'p', 'Memuat radius 8 chun
   async function update() {
     if (!surface.isConnected || controller.signal.aborted) return;
     try {
-      const response = await fetch('/api/member/area-map?bot=' + encodeURIComponent(name), {signal:controller.signal});
+      const response = await fetch(endpoint + '?bot=' + encodeURIComponent(name), {signal:controller.signal});
       const radar = await response.json();
       if (!response.ok) throw new Error(response.status === 401 ? 'Sesi berakhir. Silakan masuk kembali.' : radar.error);
       if (!surface.isConnected || controller.signal.aborted) return;
       const {terrain, players} = radar;
-      const label = terrain.loadedChunks + '/289 chunk dimuat · ' + players.length + ' pemain terlihat';
+      const label = terrain.loadedChunks + '/289 chunk dimuat' +
+        (radar.publicView ? '' : ' · ' + players.length + ' pemain terlihat');
       if (info.textContent !== label) info.textContent = label;
       info.title = 'Radius 8 chunk. Abu gelap menandai area tanpa data.';
       if (!draw || terrain.dimension !== dimension) {

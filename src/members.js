@@ -47,10 +47,19 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     for (const [id, value] of map) if (value.exp <= now) map.delete(id);
   }
 
-  function redeem(raw) {
+  async function backendLink(method, body) {
+    const result = await fetch('http://127.0.0.1:3017/links', {
+      method, headers: { 'content-type': 'application/json', 'x-botmc-token': process.env.BOTMC_BACKEND_TOKEN },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+    });
+    if (!result.ok) throw new Error('Backend tautan login tidak tersedia.');
+    if (result.status !== 204) return result.json();
+  }
+
+  async function redeem(raw) {
     if (typeof raw !== 'string' || !/^[\w-]{43}$/.test(raw)) return null;
     const id = digest(raw);
-    const link = links.get(id);
+    const link = process.env.BOTMC_BACKEND_TOKEN ? await backendLink('DELETE', { digest: id }) : links.get(id);
     if (!link || link.exp <= Date.now()) { links.delete(id); return null; }
     const member = account(link.id);
     if (!member || (member.revision || 0) !== link.revision) { links.delete(id); return null; }
@@ -133,31 +142,59 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     // Commands may arrive from a DM or the configured alert group. Replies always go to the sender.
     const sender = p.from === cfg.notify.whatsappChatId && String(p.from).endsWith('@g.us') ? p.participant : p.from;
     const member = JID.test(sender) && account(sender);
-    const match = /^b!(webme|web|tagme|status|bots|add|control|players|log)(?:\s+(.*))?$/i.exec(p.body.trim());
-    if (!member || !match || (JID.test(p.from) === false && p.from !== cfg.notify.whatsappChatId)) return true;
-    const id = member.id;
+    const match = /^b!(webme|mybot|web|tagme|status|bots|add|control|players|log)(?:\s+(.*))?$/i.exec(p.body.trim());
+    if (!match || !JID.test(sender)) return true;
+    const cmd = match[1].toLowerCase();
+    const publicWeb = cmd === 'web' && JID.test(p.from);
+    if (!member && !publicWeb) return true;
+    const id = member?.id || sender;
     expire(messages);
     expire(cooldowns);
     if (messages.has(p.id)) return true;
     messages.set(p.id, { exp: Date.now() + TTL });
     if (cooldowns.has(id)) return true;
     cooldowns.set(id, { exp: Date.now() + 1500 });
-    const cmd = match[1].toLowerCase();
     const [arg, action] = (match[2] || '').toLowerCase().split(/\s+/);
     const actor = { id };
     let reply;
     let linkId;
     try {
-      if (['web', 'webme', 'add', 'players', 'log'].includes(cmd)) {
+      if (cmd === 'web') {
+        reply = [
+          '*BotMC | Dashboard publik*',
+          '',
+          'Lihat status server dan aktivitas pemain.',
+          new URL('/member?view=home', origin).href,
+          '',
+          'Untuk membuka My Bot, kirim *b!webme* atau *b!mybot*.',
+          ...(localPreview ? ['', 'Tautan lokal ini dibuka dari komputer yang menjalankan BotMC.'] : []),
+        ].join('\n');
+      } else if (['webme', 'mybot', 'add', 'players', 'log'].includes(cmd)) {
         const rawToken = crypto.randomBytes(32).toString('base64url');
-        const menu = ['webme', 'add'].includes(cmd) ? 'alt' : 'dashboard';
+        const menu = ['webme', 'mybot', 'add'].includes(cmd) ? 'alt' : 'dashboard';
         expire(links);
         linkId = digest(rawToken);
-        for (const [key, link] of links) if (link.id === id && link.menu === menu) links.delete(key);
-        links.set(linkId, { id, menu, revision: member.revision || 0, exp: Date.now() + TTL });
-        const label = menu === 'alt' ? 'Buka Bot Saya' : 'Buka Dashboard BotMC';
+        if (process.env.BOTMC_BACKEND_TOKEN) {
+          await backendLink('POST', { digest: linkId, member: id, menu, revision: member.revision || 0 });
+        } else {
+          for (const [key, link] of links) if (link.id === id && link.menu === menu) links.delete(key);
+          links.set(linkId, { id, menu, revision: member.revision || 0, exp: Date.now() + TTL });
+        }
+        const destination = menu === 'alt' ? 'Bot Saya' : 'Dashboard BotMC';
         const loginPath = menu === 'alt' ? '/bot-login' : '/member-login';
-        reply = label + ' (sekali pakai, 10 menit)\n' + origin.origin + loginPath + '#' + rawToken;
+        const loginUrl = new URL(loginPath, origin);
+        loginUrl.hash = rawToken;
+        const command = menu === 'alt' ? 'b!webme* atau *b!mybot' : cmd;
+        reply = [
+          '*BotMC | Masuk ke ' + destination + '*',
+          '',
+          'Buka tautan ini, lalu tekan *Masuk*.',
+          loginUrl.href,
+          '',
+          'Tautan ini hanya bisa dipakai sekali dan berlaku 10 menit.',
+          'Kalau sudah kedaluwarsa, kirim *' + command + '* lagi.',
+          ...(localPreview ? ['', 'Tautan lokal ini dibuka dari komputer yang menjalankan BotMC.'] : []),
+        ].join('\n');
       } else if (cmd === 'tagme') {
         if (!CATEGORIES.includes(arg) || !['', 'on', 'off', undefined].includes(action)) {
           reply = 'Gunakan b!tagme <' + CATEGORIES.join('|') + '> [on|off]';
@@ -180,7 +217,8 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     try {
       await notify.sendWhatsApp(sender, reply.slice(0, 1800), { linkPreview: false });
     } catch (e) {
-      if (linkId) links.delete(linkId);
+      if (linkId && process.env.BOTMC_BACKEND_TOKEN) await backendLink('DELETE', { digest: linkId });
+      else if (linkId) links.delete(linkId);
       // Leave the command marked as handled so webhook retries cannot repeat mutations.
       console.error('[members] DM gagal:', e.message);
     }

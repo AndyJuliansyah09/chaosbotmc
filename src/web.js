@@ -5,27 +5,53 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const serverHome = require('./gokilcraft');
+const createServerHome = require('./gokilcraft');
 const terrain = require('./terrain');
 const { createViewer, LIVE, itemIcon } = require('./viewer');
 const { profileSkin } = require('./skins');
 const { itemInfo } = require('./items');
+const createChatFeed = require('./chat-feed');
+const { hotbarItems } = require('./viewer-controls');
 
 function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
+  const serverHome = createServerHome(manager, hub);
   const PW = crypto.createHash('sha256').update(String(cfg.dashboard.password)).digest();
   const sessions = new Map(); // token -> expiry
+  const backendToken = process.env.BOTMC_BACKEND_TOKEN;
+  // Viewer input checks permission synchronously on each frame.
+  const sessionDb = backendToken && new (require('node:sqlite').DatabaseSync)(
+    process.env.BOTMC_SESSION_DB || path.join(__dirname, '..', 'data', 'web-sessions.sqlite'), { readOnly: true });
+  const findSession = sessionDb && sessionDb.prepare('SELECT actor, expires FROM sessions WHERE id=? AND expires > unixepoch()');
+  const sessionId = token => crypto.createHmac('sha256', backendToken).update(token).digest('hex').slice(0, 48);
+  async function persistSession(method, id, actor) {
+    const result = await fetch('http://127.0.0.1:3017/sessions', {
+      method, headers: { 'x-botmc-token': backendToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: sessionId(id), actor }), signal: AbortSignal.timeout(5000),
+    });
+    if (!result.ok) throw new Error('Backend sesi HTTP ' + result.status);
+  }
   const clients = new Map();
+  const chatFeed = createChatFeed(store, hub);
   const publicPath = (name) => path.join(__dirname, '..', 'public', name);
-  const themeVersion = crypto.createHash('sha256').update(fs.readFileSync(publicPath('glass.css'))).digest('hex').slice(0, 12);
+  const assetVersion = (name) => crypto.createHash('sha256').update(fs.readFileSync(publicPath(name))).digest('hex').slice(0, 12);
+  const themeVersion = assetVersion('glass.css');
+  const homeVersion = assetVersion('home.js');
+  const minimapVersion = assetVersion('minimap.js');
+  const chatVersion = assetVersion('member-chat.js');
   const page = (name) => fs.readFileSync(publicPath(name), 'utf8')
-    .replace('href="/assets/glass.css"', 'href="/assets/glass.css?v=' + themeVersion + '"');
+    .replace('href="/assets/glass.css"', 'href="/assets/glass.css?v=' + themeVersion + '"')
+    .replace('src="/assets/home.js"', 'src="/assets/home.js?v=' + homeVersion + '"')
+    .replace('src="/assets/minimap.js"', 'src="/assets/minimap.js?v=' + minimapVersion + '"')
+    .replace('src="/assets/member-chat.js"', 'src="/assets/member-chat.js?v=' + chatVersion + '"');
   const MEMBER_ADMIN = page('member.html');
   const MEMBER = MEMBER_ADMIN.replace(/<!-- admin-only -->[\s\S]*?<!-- \/admin-only -->/g, '');
+  const MEMBER_GUEST = MEMBER.replace('<body class="member">', '<body class="member member-app" data-guest="true" data-view="home">');
   const MEMBER_LOGIN = page('member-login.html');
   const LOGIN = page('login.html');
   const assets = new Map([
     ['glass.css', 'text/css; charset=utf-8'],
     ['minecraft-chat.js', 'text/javascript; charset=utf-8'],
+    ['member-chat.js', 'text/javascript; charset=utf-8'],
     ['home.js','text/javascript; charset=utf-8'], ['member-login.js', 'text/javascript; charset=utf-8'], ['gokil-icon.png','image/png'],
     ['terrain-atlas.png', 'image/png'], ['minimap.js', 'text/javascript; charset=utf-8'],
     ['firefly-wide.jpg', 'image/jpeg'], ['firefly-mobile.jpg', 'image/jpeg'],
@@ -33,15 +59,17 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
   const viewer = createViewer({ manager, members });
   const sessionCookie = (token, secure = false) =>
     'sid=' + token + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200' + (secure ? '; Secure' : '');
-  function createSession(actor) {
+  async function createSession(actor) {
     const now = Date.now();
     for (const [token, session] of sessions) if (session.exp <= now) sessions.delete(token);
     const token = crypto.randomBytes(24).toString('hex');
-    sessions.set(token, { ...actor, exp: now + 43200000 });
+    if (backendToken) await persistSession('POST', token, actor);
+    else sessions.set(token, { ...actor, exp: now + 43200000 });
     return token;
   }
   const fails = new Map(); // ip -> [timestamp gagal login]
   const allow = (cfg.dashboard.allowIps || []).map(String);
+  const trustedGateway = req => !backendToken || req.headers['x-botmc-gateway'] === backendToken;
   const ipOf = (req) => String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
   const privateRequest = (req) => ['127.0.0.1', '::1'].includes(ipOf(req)) &&
     /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(req.headers.host || '');
@@ -94,7 +122,9 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     return m ? m[1] : null;
   };
   function sessionFor(token) {
-    const actor = sessions.get(token);
+    if (!token) return null;
+    const row = findSession && findSession.get(sessionId(token));
+    const actor = row ? { ...JSON.parse(row.actor), exp: row.expires * 1000 } : sessions.get(token);
     if (!actor || actor.exp <= Date.now()) { sessions.delete(token); return null; }
     if (actor.admin) return actor;
     const member = members.settings.enabled && members.account(actor.id);
@@ -135,13 +165,69 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
   const publicPages = new Set(['/', '/member', '/member-login', '/bot-login', '/hd', '/viewer']);
   const publicEndpoints = new Set([
     'POST /hooks/waha', 'POST /api/member-login', 'POST /api/logout',
-    'GET /api/member/status', 'GET /api/member/home', 'GET /api/member/area-map',
-    'GET /api/member/chat', 'GET /api/member/bot', 'POST /api/member/add',
+    'GET /api/member/status', 'GET /api/member/home', 'GET /api/member/home-map', 'GET /api/member/area-map',
+    'GET /api/member/chat', 'GET /api/member/public-chat', 'GET /api/member/bot', 'POST /api/member/add',
     'POST /api/member/chat', 'POST /api/member/control', 'POST /api/member/delete',
   ]);
   const publicOrigin = members.settings.enabled ? new URL(members.settings.publicUrl).origin : null;
 
+  function homeFleet() {
+    return manager.list.map(instance => {
+      const { name, state, health, food } = instance.status();
+      const session = instance.session;
+      const ready = !!(session?.booted && !session.dead && session.bot?.entity?.position);
+      const hotbar = ready && session.bot.inventory ? {
+        selected: session.bot.quickBarSlot,
+        items: hotbarItems(session, (version, item) => {
+          const icon = itemIcon(version, item);
+          return icon && '/assets/bot-item/' + icon;
+        }),
+      } : null;
+      return { name, state, health, food, mapReady: ready, hotbar };
+    });
+  }
+
+  async function sendAreaMap(res, name, actor, homeView) {
+    const instance = manager.get(name);
+    const owner = !!instance && !!actor && members.owns(actor, instance);
+    if (!instance || (!homeView && !owner)) return json(res, 404, { error:'Bot tidak ditemukan.' });
+    const session = instance.session;
+    const live = session?.bot;
+    if (!session?.booted || session.dead) return json(res, 409, { error:'Peta tersedia saat bot terhubung.' });
+    const map = await terrain.wide(live);
+    if (!map || instance.session !== session || session.dead || !live.entity?.position || live.game.dimension !== map.dimension) {
+      return json(res, 409, { error:'Peta tersedia saat bot terhubung.' });
+    }
+    const { position, yaw } = live.entity;
+    if (!owner) {
+      return json(res, 200, {
+        terrain:map, center:position, yaw, players:[], botName:instance.name, publicView:true,
+      });
+    }
+    const players = Object.values(live.players || {}).filter(p => p.entity && p.entity !== live.entity)
+      .map(p => ({ name:p.username, x:p.entity.position.x, z:p.entity.position.z, skin:profileSkin(p) }));
+    return json(res, 200, { terrain:map, center:position, yaw, players, botName:live.username, botSkin:profileSkin(live.players?.[live.username]) });
+  }
+
+  async function sendChatFeed(req, res, url, actor, publicFeed) {
+    const bot = manager.get(url.searchParams.get('bot'));
+    if (!bot || (!publicFeed && !members.owns(actor, bot))) {
+      return json(res, 404, { error:'Bot tidak ditemukan.' });
+    }
+    if (url.searchParams.get('stream') === '1') {
+      const authorized = publicFeed ? () => manager.get(bot.name) === bot :
+        () => {
+          const activeActor = sessionFor(cookieOf(req));
+          return !!activeActor && manager.get(bot.name) === bot && members.owns(activeActor, bot);
+        };
+      return chatFeed.stream(res, headers, bot, publicFeed, authorized);
+    }
+    const result = await chatFeed.page(bot, publicFeed, url.searchParams.get('before'));
+    return result ? json(res, 200, result) : json(res, 400, { error:'Penanda riwayat tidak valid.' });
+  }
+
   async function handle(req, res, publicOnly) {
+    if (!trustedGateway(req)) return json(res, 403, {});
     const url = new URL(req.url, 'http://x');
     const route = req.method + ' ' + url.pathname;
     if (!publicOnly && !privateRequest(req)) {
@@ -170,6 +256,8 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     if (!publicOnly && allow.length && !allow.includes(ipOf(req))) { res.writeHead(403); return res.end('forbidden'); }
     if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
       const name = url.pathname.slice('/assets/'.length);
+      const itemAsset = /^bot-item\/(textures\/\d+(?:\.\d+){1,2}\/(?:items|blocks)\/[\w-]+\.png)$/.exec(name);
+      if (itemAsset && members.settings.enabled) return viewer.serveAsset(req, res, itemAsset[1], headers);
       if (!assets.has(name)) return json(res, 404, {});
       const file = fs.readFileSync(publicPath(name));
       res.writeHead(200, headers({
@@ -181,7 +269,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     const candidate = sessionFor(cookieOf(req));
     const actor = publicOnly && candidate?.admin ? null : candidate;
     if (req.method === 'GET' && (route === 'GET /hd' || route === 'GET /viewer' || url.pathname.startsWith(LIVE))) {
-      if (!actor) { res.writeHead(303, headers({ Location: publicOnly ? '/member-login' : '/' })); return res.end(); }
+      if (!actor) { res.writeHead(303, headers({ Location: publicOnly ? '/bot-login' : '/' })); return res.end(); }
       if (route === 'GET /hd' || (route === 'GET /viewer' && url.searchParams.has('bot'))) {
         const name = url.searchParams.get('bot');
         res.writeHead(303, headers({ Location: name ? LIVE + '?bot=' + encodeURIComponent(name) : '/viewer' }));
@@ -206,20 +294,21 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
       if (!body || Object.keys(body).some(field => field !== 'token')) {
         return json(res, 400, { error: 'Login hanya menerima token WhatsApp.' });
       }
-      const member = members.redeem(body.token);
+      const member = await members.redeem(body.token);
       if (!member) return json(res, 401, { error: 'Link tidak berlaku. Minta link baru lewat WhatsApp.' });
-      const token = createSession(member);
+      const token = await createSession(member);
       res.writeHead(200, headers({ 'Content-Type': 'application/json', 'Set-Cookie': sessionCookie(token, true) }));
       return res.end('{"ok":true}');
     }
     if (route === 'GET /member' && members.settings.enabled) {
-      if (!actor) {
-        const login = url.searchParams.get('view') === 'bots' ? '/bot-login' : '/member-login';
-        res.writeHead(303, headers({ Location: login, 'Cache-Control': 'no-store' }));
+      const view = url.searchParams.get('view');
+      const guestHome = publicOnly && (view === null || view === 'home' || view === 'dashboard' || view === 'chat');
+      if (!actor && !guestHome) {
+        res.writeHead(303, headers({ Location: publicOnly ? '/bot-login' : '/' }));
         return res.end();
       }
       res.writeHead(200, headers({ 'Content-Type': 'text/html; charset=utf-8' }));
-      return res.end(actor.admin ? MEMBER_ADMIN : MEMBER);
+      return res.end(actor?.admin ? MEMBER_ADMIN : actor ? MEMBER : MEMBER_GUEST);
     }
     if (route === 'GET /login') {
       res.writeHead(200, headers({ 'Content-Type': 'text/html; charset=utf-8' }));
@@ -244,7 +333,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
       let body;
       try { body = await readBody(req); } catch (e) { return json(res, 400, { error: e.message }); }
       if (!pwOk(body.password)) { arr.push(now); return json(res, 401, { error: 'Password salah' }); }
-      const token = createSession({ admin: true });
+      const token = await createSession({ admin: true });
       res.writeHead(200, headers({
         'Content-Type': 'application/json',
         'Set-Cookie': sessionCookie(token, cfg.dashboard.https),
@@ -252,31 +341,31 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
       return res.end('{"ok":true}');
     }
 
+    if (!actor && publicOnly && members.settings.enabled && route === 'GET /api/member/home') {
+      return json(res, 200, { ...serverHome(), fleet: homeFleet() });
+    }
+    if (route === 'GET /api/member/home-map' && members.settings.enabled && (publicOnly || actor)) {
+      return sendAreaMap(res, url.searchParams.get('bot'), actor, true);
+    }
+    if (route === 'GET /api/member/public-chat' && members.settings.enabled && (publicOnly || actor)) {
+      return sendChatFeed(req, res, url, actor, true);
+    }
     if (!actor) return json(res, 401, { error: 'unauthorized' });
 
     if (route === 'POST /api/logout') {
       if (req.headers['x-requested-with'] !== 'dash') return json(res, 403, {});
-      sessions.delete(cookieOf(req));
+      if (backendToken) await persistSession('DELETE', cookieOf(req));
+      else sessions.delete(cookieOf(req));
       return json(res, 200, { ok: true });
     }
 
     if (url.pathname.startsWith('/api/member/')) {
       if (!members.settings.enabled) return json(res, 404, { error: 'Tahap 2 belum diaktifkan.' });
       if (route === 'GET /api/member/home') {
-        const owned = members.list(actor);
-        const home = await serverHome(owned);
-        const base = owned.flatMap(bot => bot.baseLog).sort((a,b) => b.ts-a.ts).slice(0,120);
-        return json(res, 200, {...home, base});
+        return json(res, 200, { ...serverHome(members.list(actor)), fleet: homeFleet() });
       }
       if (route === 'GET /api/member/area-map') {
-        const instance = manager.get(url.searchParams.get('bot'));
-        if (!members.owns(actor, instance)) return json(res,404,{error:'Bot tidak ditemukan.'});
-        const live = instance.session?.bot;
-        const map = await terrain.wide(live);
-        if (!map || instance.session?.bot !== live || !live.entity?.position || live.game.dimension !== map.dimension) return json(res,409,{error:'Peta tersedia saat bot terhubung.'});
-        const players = Object.values(live.players || {}).filter(p => p.entity && p.entity !== live.entity)
-          .map(p => ({name:p.username,x:p.entity.position.x,z:p.entity.position.z,skin:profileSkin(p)}));
-        return json(res,200,{terrain:map, center:live.entity.position, yaw:live.entity.yaw, players, botName:live.username, botSkin:profileSkin(live.players?.[live.username])});
+        return sendAreaMap(res, url.searchParams.get('bot'), actor, false);
       }
       if (route === 'GET /api/member/status') {
         return json(res, 200, {
@@ -313,9 +402,12 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
         });
       }
       if (route === 'GET /api/member/chat') {
-        const bot = manager.get(url.searchParams.get('bot'));
-        if (!members.owns(actor, bot)) return json(res, 404, { error: 'Bot tidak ditemukan.' });
-        return json(res, 200, { messages: bot.chatBuf.slice(-80) });
+        if (!url.searchParams.has('before') && !url.searchParams.has('stream') && !url.searchParams.has('page')) {
+          const bot = manager.get(url.searchParams.get('bot'));
+          if (!members.owns(actor, bot)) return json(res, 404, { error:'Bot tidak ditemukan.' });
+          return json(res, 200, { messages:bot.chatBuf.slice(-80) });
+        }
+        return sendChatFeed(req, res, url, actor, false);
       }
       if (route === 'GET /api/member/bot') {
         const name = url.searchParams.get('name');
@@ -443,6 +535,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
       });
     });
     viewer.attach(server, (req) => {
+      if (!trustedGateway(req)) return null;
       if (!publicOnly && (!privateRequest(req) || (allow.length && !allow.includes(ipOf(req))))) return null;
       const actor = sessionFor(cookieOf(req));
       return publicOnly && actor?.admin ? null : actor;
@@ -454,9 +547,9 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     server.listen(port, host, () => console.log(`[web] ${publicOnly ? 'Member' : 'Admin'} di http://${host}:${port}`));
     return server;
   }
-  const server = listen(cfg.dashboard.port, cfg.dashboard.host, false);
+  const server = backendToken ? listen(Number(process.env.BOTMC_ADMIN_WORKER), '127.0.0.1', false) : listen(cfg.dashboard.port, cfg.dashboard.host, false);
   if (members.settings.enabled && members.settings.publicPort) {
-    const memberServer = listen(members.settings.publicPort, '127.0.0.1', true);
+    const memberServer = listen(backendToken ? Number(process.env.BOTMC_MEMBER_WORKER) : members.settings.publicPort, '127.0.0.1', true);
     server.once('close', () => memberServer.close());
   }
   return server;

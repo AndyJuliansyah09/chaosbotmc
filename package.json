@@ -4,6 +4,10 @@
   "private": true,
   "description": "Multi-bot Minecraft: auto-fishing, pemantau pemain, anti-grief, dashboard web",
   "main": "index.js",
+  "scripts": {
+    "start": "node launch-hybrid.cjs",
+    "start:hybrid": "node launch-hybrid.cjs"
+  },
   "engines": {
     "node": ">=22"
   },

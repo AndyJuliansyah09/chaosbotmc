@@ -50,7 +50,15 @@ function connect() {
       console.error('[WAHA lokal] Event belum diteruskan:',e.message);
     }
   });
-  ws.addEventListener('error', () => console.error('[WAHA lokal] Koneksi WAHA terganggu.'));
-  ws.addEventListener('close', () => setTimeout(connect,5000));
+  let retry;
+  const reconnect = () => {
+    if (!retry) retry = setTimeout(connect, 5000);
+  };
+  ws.addEventListener('error', () => {
+    console.error('[WAHA lokal] Koneksi WAHA terganggu.');
+    ws.close();
+    reconnect();
+  });
+  ws.addEventListener('close', reconnect);
 }
 connect();
