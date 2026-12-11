@@ -12,6 +12,7 @@ fs.mkdirSync(LOGS, { recursive: true });
 const WL_FILE = path.join(DATA, 'whitelist.json');
 const NAME_RE = /^[A-Za-z0-9_.]{1,32}$/;
 let wl = new Map(); // lowercase -> nama asli
+let disasterWhitelist = new Map();
 let own = new Set(); // username bot sendiri (otomatis di-whitelist)
 
 try {
@@ -24,8 +25,15 @@ function persistWl() {
   fs.writeFileSync(tmp, JSON.stringify([...wl.values()], null, 2));
   fs.renameSync(tmp, WL_FILE);
 }
-const isWhitelisted = (n) => !!n && (own.has(String(n).toLowerCase()) || wl.has(String(n).toLowerCase()));
-const listWhitelist = () => [...wl.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+const isWhitelisted = (n) => {
+  const name = String(n || '').toLowerCase();
+  return own.has(name) || wl.has(name) || disasterWhitelist.has(name);
+};
+const listWhitelist = () => [...new Map([...disasterWhitelist, ...wl]).values()]
+  .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+const setDisasterWhitelist = names => {
+  disasterWhitelist = new Map(names.map(name => [name.toLowerCase(), name]));
+};
 function addWhitelist(name) {
   if (!NAME_RE.test(name || '')) return false;
   wl.set(name.toLowerCase(), name);
@@ -148,6 +156,6 @@ async function queryLogs({ date, type, bot, q, limit }) {
 for (const sig of ['exit']) process.on(sig, () => { try { flush(true); } catch (_) {} });
 
 module.exports = {
-  isWhitelisted, listWhitelist, addWhitelist, removeWhitelist, setOwn,
+  isWhitelisted, listWhitelist, addWhitelist, removeWhitelist, setOwn, setDisasterWhitelist,
   logEvent, onEvent, recent, flush, startCleanup, dayStr, listDays, readChatDay, queryLogs, NAME_RE,
 };

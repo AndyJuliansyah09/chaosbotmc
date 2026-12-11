@@ -2,6 +2,7 @@
 
 const { createDisasterTeam } = require('./disaster-team');
 const { profileSkin } = require('./skins');
+const { formatMinecraftChat } = require('./minecraft-chat');
 
 const hosts = new Set(['play.gokilcraft.club', 'gracia.gokilcraft.club', 'gokilcraft.club']);
 const validName = name => /^\.?[A-Za-z0-9_]{1,16}$/.test(name);
@@ -14,7 +15,7 @@ function liveBot(instance) {
   }
 }
 
-function createServerHome(manager, hub) {
+function createServerHome(manager, hub, members, store) {
   const disaster = createDisasterTeam(hub);
   const history = [], logs = [];
   const counts = new Map();
@@ -22,6 +23,12 @@ function createServerHome(manager, hub) {
   let previousCount = null;
   let latest = { players: [], count: null, ts: null };
   let teamSkins = new Map();
+  let previousPlayers = null;
+  members.setOnlinePlayers(() => latest.players);
+
+  function notify(kind, name, text) {
+    members.notifyPlayer(kind, name, text).catch(error => console.error('[player notify]', error.message));
+  }
 
   function sample() {
     const seen = new Set();
@@ -38,9 +45,23 @@ function createServerHome(manager, hub) {
       if (players) {
         if (!watchedTabs.has(bot) && typeof bot.on === 'function') {
           watchedTabs.add(bot);
-          const refreshMember = player => { if (disaster.includes(player.username)) sample(); };
-          bot.on('playerJoined', refreshMember);
-          bot.on('playerLeft', refreshMember);
+          const refresh = () => sample();
+          bot.on('message', (component, position) => {
+            if (position !== 'system' || liveBot(instance) !== bot) return;
+            const event = (component.unsigned || component).json;
+            const text = formatMinecraftChat(event, bot.registry?.language).text.trim();
+            const translated = /^death\.(?:attack|fell)\./.test(event?.translate);
+            const victim = translated && event.with?.[0];
+            const skullDeath = /^☠\uFE0F?\s+(\.?[A-Za-z0-9_]{1,16})\s+\S[^\r\n]*$/u.exec(text);
+            const name = translated ? formatMinecraftChat(victim || '').text.trim() : skullDeath?.[1];
+            if (typeof name !== 'string' || !validName(name) || !text) return;
+            const key = name.toLowerCase();
+            const online = manager.list.some(observer =>
+              Object.keys(liveBot(observer)?.players || {}).some(player => player.toLowerCase() === key));
+            if (online) notify('death', name, text);
+          });
+          bot.on('playerJoined', refresh);
+          bot.on('playerLeft', refresh);
         }
         monitoring = true;
         teamSource ??= [instance, bot];
@@ -64,6 +85,14 @@ function createServerHome(manager, hub) {
     if (teamSource) disaster.check(...teamSource);
     const players = [...seen].sort();
     disaster.sample(players, monitoring, ts);
+    store.setDisasterWhitelist(disaster.roster().map(member => member.name));
+    const present = monitoring ? new Map(players.map(name => [name.toLowerCase(), name])) : null;
+    if (present && previousPlayers) {
+      for (const [key, name] of present) {
+        if (!previousPlayers.has(key)) notify('online', name, '🟢 ' + name + ' sekarang online.');
+      }
+    }
+    previousPlayers = present;
     const count = monitoring ? players.length : null;
     if (count !== null && (count !== previousCount || ts - (history.at(-1)?.ts ?? 0) >= 60000)) {
       history.push({ ts, count });

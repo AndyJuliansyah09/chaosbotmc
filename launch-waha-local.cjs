@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { whatsappSender } = require('./src/members');
 
 process.loadEnvFile(path.join(__dirname, '../../outputs/.env'));
 const loginKey = process.env.BOTMC_WAHA_HMAC_KEY;
@@ -37,8 +38,8 @@ function connect() {
     const p = message?.payload;
     if (message?.event !== 'message' || message.session !== 'default' || p?.fromMe !== false ||
         typeof p.body !== 'string' || !/^b!/i.test(p.body.trim()) || typeof p.id !== 'string') return;
-    const { id, from, participant, fromMe, body } = p;
-    const raw = JSON.stringify({event:'message',session:'default',payload:{id,from,participant,fromMe,body}});
+    const { id, fromMe, body } = p;
+    const raw = JSON.stringify({event:'message',session:'default',payload:{id,fromMe,body,...whatsappSender(p)}});
     try {
       const signature = crypto.createHmac('sha512',loginKey).update(raw).digest('hex');
       const result = await fetch('http://127.0.0.1:3007/hooks/waha',{
@@ -56,8 +57,9 @@ function connect() {
   };
   ws.addEventListener('error', () => {
     console.error('[WAHA lokal] Koneksi WAHA terganggu.');
-    ws.close();
+    if (retry) return;
     reconnect();
+    if (ws.readyState === WebSocket.OPEN) ws.close();
   });
   ws.addEventListener('close', reconnect);
 }

@@ -14,7 +14,7 @@ const createChatFeed = require('./chat-feed');
 const { hotbarItems } = require('./viewer-controls');
 
 function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
-  const serverHome = createServerHome(manager, hub);
+  const serverHome = createServerHome(manager, hub, members, store);
   const PW = crypto.createHash('sha256').update(String(cfg.dashboard.password)).digest();
   const sessions = new Map(); // token -> expiry
   const backendToken = process.env.BOTMC_BACKEND_TOKEN;
@@ -167,6 +167,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     'POST /hooks/waha', 'POST /api/member-login', 'POST /api/logout',
     'GET /api/member/status', 'GET /api/member/home', 'GET /api/member/home-map', 'GET /api/member/area-map',
     'GET /api/member/chat', 'GET /api/member/public-chat', 'GET /api/member/bot', 'POST /api/member/add',
+    'GET /api/member/death-notify', 'POST /api/member/death-notify',
     'POST /api/member/chat', 'POST /api/member/control', 'POST /api/member/delete',
   ]);
   const publicOrigin = members.settings.enabled ? new URL(members.settings.publicUrl).origin : null;
@@ -361,6 +362,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
 
     if (url.pathname.startsWith('/api/member/')) {
       if (!members.settings.enabled) return json(res, 404, { error: 'Tahap 2 belum diaktifkan.' });
+      if (route === 'GET /api/member/death-notify') return json(res, 200, members.deathSettings(actor));
       if (route === 'GET /api/member/home') {
         return json(res, 200, { ...serverHome(members.list(actor)), fleet: homeFleet() });
       }
@@ -373,7 +375,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
           maxBots: members.settings.maxBots,
           maxPerMember: members.settings.maxPerMember,
           profile: actor.admin ? undefined : { id: actor.id, premium: !!members.account(actor.id)?.premium },
-          accounts: actor.admin ? members.settings.accounts.map(({ id, enabled, premium }) => ({ id, enabled, premium })) : undefined,
+          accounts: actor.admin ? members.settings.accounts.map(({ id, enabled, premium, whatsappAdmin }) => ({ id, enabled, premium, whatsappAdmin })) : undefined,
           bots: members.list(actor).map((bot) => {
             const { username, ...status } = bot.status();
             let panel;
@@ -422,6 +424,10 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
       const b = await readBody(req).catch(() => null);
       if (!b || !sessionFor(cookieOf(req))) return json(res, 400, { error: 'Permintaan tidak valid.' });
       try {
+        if (route === 'POST /api/member/death-notify') {
+          if (Object.hasOwn(b, 'enabled') && !actor.admin) return json(res, 403, { error: 'Khusus admin.' });
+          return json(res, 200, members.updateDeath(actor, b));
+        }
         if (route === 'POST /api/member/add') {
           const bot = members.add(actor, b);
           return json(res, 201, { name: bot.name });

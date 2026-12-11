@@ -3,6 +3,24 @@ const crypto = require('crypto');
 
 const CATEGORIES = ['unknown', 'custom_weapon', 'grief', 'watch', 'invisible', 'bot'];
 const JID = /^(?:\d{8,15}@c\.us|\d{1,20}@lid)$/;
+const GROUP = /^\d+(?:-\d+)?@g\.us$/;
+function phoneId(value) {
+  if (typeof value !== 'string') return '';
+  const id = value.replace(/@s\.whatsapp\.net$/, '@c.us').replace(/:\d+(?=@)/, '');
+  return JID.test(id) ? id : '';
+}
+
+function whatsappSender(payload) {
+  const data = payload._data;
+  const chat = [payload.from, data?.key?.remoteJid, data?.Info?.Chat].find(id => GROUP.test(id));
+  const candidates = chat ? [
+    payload.participant, payload.author, data?.author, data?.key?.participant, data?.Info?.Sender,
+    payload.participantAlt, data?.key?.participantAlt, data?.Info?.SenderAlt,
+  ] : [payload.from];
+  const [participant, ...alternates] = [...new Set(candidates.map(phoneId).filter(Boolean))];
+  return { from: chat || phoneId(payload.from), participant, participantAlt: alternates.find(id => id.endsWith('@c.us')) };
+}
+
 const TTL = 10 * 60 * 1000;
 const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -25,6 +43,66 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
 
   const account = (id) => settings.accounts.find((a) => a.enabled !== false &&
     (a.id === id || (Array.isArray(a.aliases) && a.aliases.includes(id))));
+  const knownAccount = (id) => settings.accounts.find((a) => a.id === id || a.aliases?.includes(id));
+  const deathGroup = () => [settings.deathGroup, cfg.notify.whatsappChatId].find(id => GROUP.test(id));
+  let onlinePlayers = () => [];
+  const recentDeaths = new Map();
+
+  function persist(target, key, value) {
+    const old = target[key];
+    target[key] = value;
+    try { saveConfig(); } catch (error) { target[key] = old; throw error; }
+  }
+
+  function deathSettings(actor) {
+    return {
+      enabled: settings.deathEnabled !== false,
+      configured: !!deathGroup(),
+      players: onlinePlayers(),
+      selected: account(actor.id)?.deathPlayers || [],
+    };
+  }
+
+  function setNotifyPlayer(member, kind, input, on) {
+    if (!member || typeof input !== 'string' || !/^\.?[A-Za-z0-9_]{1,16}$/.test(input) || typeof on !== 'boolean') {
+      throw new Error('Nama player tidak valid.');
+    }
+    const name = input.toLowerCase();
+    const key = kind === 'death' ? 'deathPlayers' : 'onlinePlayers';
+    const players = new Set(member[key] || []);
+    if (players.has(name) === on) return false;
+    if (on) players.add(name); else players.delete(name);
+    persist(member, key, [...players]);
+    return true;
+  }
+
+  function updateDeath(actor, body) {
+    if (Object.hasOwn(body, 'enabled')) {
+      if (!actor.admin || typeof body.enabled !== 'boolean') throw new Error('Status Death Notify hanya bisa diubah admin.');
+      persist(settings, 'deathEnabled', body.enabled);
+    } else {
+      setNotifyPlayer(account(actor.id), 'death', body.player, body.on);
+    }
+    return deathSettings(actor);
+  }
+
+  async function notifyPlayer(kind, player, text) {
+    const chatId = deathGroup();
+    if ((kind === 'death' && settings.deathEnabled === false) || !chatId || !cfg.notify.whatsappUrl) return;
+    const key = kind === 'death' ? 'deathPlayers' : 'onlinePlayers';
+    const mentions = [...new Set(settings.accounts.filter(member => member.enabled !== false &&
+      member[key]?.includes(player.toLowerCase()) && JID.test(member.id)).map(member => member.id))];
+    if (!mentions.length) return;
+    const now = Date.now();
+    for (const [message, ts] of recentDeaths) if (now - ts > 1000) recentDeaths.delete(message);
+    if (kind === 'death') {
+      if (recentDeaths.has(text)) return;
+      recentDeaths.set(text, now);
+    }
+    await notify.sendWhatsApp(chatId, text.replace(/@/g, '@\u200b') + '\n' +
+      mentions.map(id => '@' + id.split('@')[0]).join(' '), { mentions, linkPreview: false });
+  }
+
   const owns = (actor, bot) => !!bot && (actor.admin || (!!account(actor.id) && bot.cfg.owner === actor.id));
   const list = (actor) => manager.list.filter((bot) => owns(actor, bot));
   const seal = (password, name) => {
@@ -74,6 +152,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     const old = settings.accounts[index];
     const member = { ...old, id, enabled: body.enabled !== false, premium: body.premium === true,
       revision: (old?.revision || 0) + 1 };
+    if (typeof body.whatsappAdmin === 'boolean') member.whatsappAdmin = body.whatsappAdmin;
     delete member.webPassword;
     if (old) settings.accounts[index] = member;
     else settings.accounts.push(member);
@@ -139,27 +218,71 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     const p = event.payload;
     if (event.event !== 'message' || event.session !== (cfg.notify.whatsappSession || 'default') ||
         !p || p.fromMe !== false || typeof p.id !== 'string' || !p.id || typeof p.body !== 'string' || p.body.length > 300) return true;
-    // Commands may arrive from a DM or the configured alert group. Replies always go to the sender.
-    const sender = p.from === cfg.notify.whatsappChatId && String(p.from).endsWith('@g.us') ? p.participant : p.from;
-    const member = JID.test(sender) && account(sender);
-    const match = /^b!(webme|mybot|web|tagme|status|bots|add|control|players|log)(?:\s+(.*))?$/i.exec(p.body.trim());
+    const { from, participant: sender, participantAlt } = whatsappSender(p);
+    const group = GROUP.test(from);
+    const identity = knownAccount(sender) || (participantAlt && knownAccount(participantAlt));
+    const member = identity?.enabled !== false ? identity : undefined;
+    const match = /^b!(register|help|groupset|notify|webme|mybot|web|tagme|status|bots|add|control|players|log)(?:\s+(.*))?$/i.exec(p.body.trim());
     if (!match || !JID.test(sender)) return true;
     const cmd = match[1].toLowerCase();
-    const publicWeb = cmd === 'web' && JID.test(p.from);
-    if (!member && !publicWeb) return true;
     const id = member?.id || sender;
     expire(messages);
     expire(cooldowns);
     if (messages.has(p.id)) return true;
     messages.set(p.id, { exp: Date.now() + TTL });
-    if (cooldowns.has(id)) return true;
-    cooldowns.set(id, { exp: Date.now() + 1500 });
+    if (cmd !== 'notify') {
+      const key = id + ':' + cmd;
+      if (cooldowns.has(key)) return true;
+      cooldowns.set(key, { exp: Date.now() + 1500 });
+    }
     const [arg, action] = (match[2] || '').toLowerCase().split(/\s+/);
     const actor = { id };
     let reply;
+    let replyTo = group ? from : sender;
     let linkId;
     try {
-      if (cmd === 'web') {
+      if (cmd === 'register') {
+        if (member) reply = 'Nomor ini sudah terdaftar.';
+        else if (identity) reply = 'Akun dinonaktifkan. Hubungi admin BotMC.';
+        else {
+          persist(settings, 'accounts', [...settings.accounts, { id: sender, enabled: true, premium: false }]);
+          reply = 'Nomor terdaftar. Kirim b!help untuk melihat command.';
+        }
+      } else if (!member) {
+        reply = 'Daftarkan nomor dulu dengan b!register.';
+      } else if (cmd === 'help') {
+        reply = [
+          '*BotMC | Command WhatsApp*',
+          'b!register — Cek registrasi nomor',
+          'b!notify death <player> — Pantau kematian player',
+          'b!notify online <player> — Pantau saat player masuk tablist',
+          'Tambahkan off untuk mematikan pantauan player.',
+          'b!web, b!webme, b!mybot — Buka dashboard atau My Bot',
+          'b!status, b!bots, b!add, b!players, b!log',
+          'b!control <bot> <start|stop|restart|fish-on|fish-off>',
+          'b!tagme <kategori> [on|off]',
+          ...(member.whatsappAdmin ? ['b!groupset — Jadikan grup saat ini tujuan Death Notify'] : []),
+        ].join('\n');
+      } else if (cmd === 'groupset') {
+        if (!member.whatsappAdmin) reply = 'Hanya admin BotMC yang bisa mengatur grup.';
+        else if (!group) reply = 'Jalankan b!groupset di grup tujuan.';
+        else {
+          persist(settings, 'deathGroup', from);
+          reply = 'Grup ini disimpan sebagai tujuan Death Notify.';
+        }
+      } else if (cmd === 'notify') {
+        const [, input, mode, extra] = (match[2] || '').trim().split(/\s+/);
+        const player = input?.replace(/\\_/g, '_');
+        if (!['death', 'online'].includes(arg) || !player || extra || (mode && mode.toLowerCase() !== 'off')) {
+          reply = 'Gunakan b!notify <death|online> <player> [off]';
+        } else {
+          const on = !mode;
+          const changed = setNotifyPlayer(member, arg, player, on);
+          const title = arg === 'death' ? 'Death Notify' : 'Online Notify';
+          const state = on ? 'aktif' : 'nonaktif';
+          reply = title + ' untuk ' + player + (changed ? ' sekarang ' : ' sudah ') + state + '.';
+        }
+      } else if (cmd === 'web') {
         reply = [
           '*BotMC | Dashboard publik*',
           '',
@@ -184,6 +307,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
         const loginPath = menu === 'alt' ? '/bot-login' : '/member-login';
         const loginUrl = new URL(loginPath, origin);
         loginUrl.hash = rawToken;
+        replyTo = sender;
         const command = menu === 'alt' ? 'b!webme* atau *b!mybot' : cmd;
         reply = [
           '*BotMC | Masuk ke ' + destination + '*',
@@ -215,18 +339,20 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
       }
     } catch (e) { reply = e.message; }
     try {
-      await notify.sendWhatsApp(sender, reply.slice(0, 1800), { linkPreview: false });
+      await notify.sendWhatsApp(replyTo, reply.slice(0, 1800), { linkPreview: false });
     } catch (e) {
       if (linkId && process.env.BOTMC_BACKEND_TOKEN) await backendLink('DELETE', { digest: linkId });
       else if (linkId) links.delete(linkId);
       // Leave the command marked as handled so webhook retries cannot repeat mutations.
-      console.error('[members] DM gagal:', e.message);
+      console.error('[members] Balasan WhatsApp gagal:', e.message);
     }
     return true;
   }
 
-  return { settings, account, owns, list, passwordFor, redeem, updateAccount, add, resetBotPassword, control, webhook };
+  return { settings, deathSettings, updateDeath, notifyPlayer,
+    setOnlinePlayers: getPlayers => { onlinePlayers = getPlayers; },
+    account, owns, list, passwordFor, redeem, updateAccount, add, resetBotPassword, control, webhook };
 }
 
-module.exports = { createMembers };
+module.exports = { createMembers, whatsappSender };
 
