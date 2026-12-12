@@ -1,6 +1,7 @@
 'use strict';
 // Dashboard admin privat dan listener member terpisah.
 const http = require('http');
+const {createMacros} = require('./macros');
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
@@ -13,7 +14,7 @@ const { itemInfo } = require('./items');
 const createChatFeed = require('./chat-feed');
 const { hotbarItems } = require('./viewer-controls');
 
-function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
+function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }) {
   const serverHome = createServerHome(manager, hub, members, store);
   const PW = crypto.createHash('sha256').update(String(cfg.dashboard.password)).digest();
   const sessions = new Map(); // token -> expiry
@@ -38,11 +39,15 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
   const homeVersion = assetVersion('home.js');
   const minimapVersion = assetVersion('minimap.js');
   const chatVersion = assetVersion('member-chat.js');
+  const macroScriptVersion = assetVersion('member-macros.js');
+  const macroStyleVersion = assetVersion('member-macros.css');
   const page = (name) => fs.readFileSync(publicPath(name), 'utf8')
     .replace('href="/assets/glass.css"', 'href="/assets/glass.css?v=' + themeVersion + '"')
     .replace('src="/assets/home.js"', 'src="/assets/home.js?v=' + homeVersion + '"')
     .replace('src="/assets/minimap.js"', 'src="/assets/minimap.js?v=' + minimapVersion + '"')
-    .replace('src="/assets/member-chat.js"', 'src="/assets/member-chat.js?v=' + chatVersion + '"');
+    .replace('src="/assets/member-chat.js"', 'src="/assets/member-chat.js?v=' + chatVersion + '"')
+    .replace('src="/assets/member-macros.js"', 'src="/assets/member-macros.js?v=' + macroScriptVersion + '"')
+    .replace('href="/assets/member-macros.css"', 'href="/assets/member-macros.css?v=' + macroStyleVersion + '"');
   const MEMBER_ADMIN = page('member.html');
   const MEMBER = MEMBER_ADMIN.replace(/<!-- admin-only -->[\s\S]*?<!-- \/admin-only -->/g, '');
   const MEMBER_GUEST = MEMBER.replace('<body class="member">', '<body class="member member-app" data-guest="true" data-view="home">');
@@ -52,6 +57,8 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     ['glass.css', 'text/css; charset=utf-8'],
     ['minecraft-chat.js', 'text/javascript; charset=utf-8'],
     ['member-chat.js', 'text/javascript; charset=utf-8'],
+    ['member-macros.js', 'text/javascript; charset=utf-8'],
+    ['member-macros.css', 'text/css; charset=utf-8'],
     ['home.js','text/javascript; charset=utf-8'], ['member-login.js', 'text/javascript; charset=utf-8'], ['gokil-icon.png','image/png'],
     ['terrain-atlas.png', 'image/png'], ['minimap.js', 'text/javascript; charset=utf-8'],
     ['firefly-wide.jpg', 'image/jpeg'], ['firefly-mobile.jpg', 'image/jpeg'],
@@ -162,9 +169,11 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     });
   }
 
+  const macros = members.settings.enabled ? createMacros({manager,members,file:macroFile}) : null;
   const publicPages = new Set(['/', '/member', '/member-login', '/bot-login', '/hd', '/viewer']);
   const publicEndpoints = new Set([
     'POST /hooks/waha', 'POST /api/member-login', 'POST /api/logout',
+    'GET /api/member/macros', 'POST /api/member/macros',
     'GET /api/member/status', 'GET /api/member/home', 'GET /api/member/home-map', 'GET /api/member/area-map',
     'GET /api/member/chat', 'GET /api/member/public-chat', 'GET /api/member/bot', 'POST /api/member/add',
     'GET /api/member/death-notify', 'POST /api/member/death-notify',
@@ -362,6 +371,19 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
 
     if (url.pathname.startsWith('/api/member/')) {
       if (!members.settings.enabled) return json(res, 404, { error: 'Tahap 2 belum diaktifkan.' });
+      if (url.pathname === '/api/member/macros') {
+        if (actor.admin || !actor.id || !members.account(actor.id)) return json(res,403,{error:'Gunakan akun member.'});
+        if (!['GET','POST'].includes(req.method)) return json(res,405,{});
+        if (req.method === 'POST' && req.headers['x-requested-with'] !== 'dash') return json(res,403,{});
+        try {
+          const data = req.method === 'POST' ? await readBody(req,131072) : null;
+          if (!sessionFor(cookieOf(req))) return json(res,401,{error:'Sesi kedaluwarsa.'});
+
+          return json(res,200,req.method === 'POST' ? macros.mutate(actor.id,data) : macros.list(actor.id));
+        } catch (error) {
+          return json(res,400,{error:error.message});
+        }
+      }
       if (route === 'GET /api/member/death-notify') return json(res, 200, members.deathSettings(actor));
       if (route === 'GET /api/member/home') {
         return json(res, 200, { ...serverHome(members.list(actor)), fleet: homeFleet() });
@@ -558,6 +580,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members }) {
     const memberServer = listen(backendToken ? Number(process.env.BOTMC_MEMBER_WORKER) : members.settings.publicPort, '127.0.0.1', true);
     server.once('close', () => memberServer.close());
   }
+  server.once('close', () => macros?.close());
   return server;
 }
 

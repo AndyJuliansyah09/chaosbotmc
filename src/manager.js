@@ -91,13 +91,17 @@ class BotInstance {
     this.emitEvent({ type: 'chat', ...e });
   }
 
+  chatCooldownRemaining(now = Date.now()) {
+    return Math.max(0, this.lastChatSend + 800 - now);
+  }
+
   sendChat(text) {
     const b = this.session && this.session.bot;
     if (!b?.entity || this.session.dead || !['lobby', 'survival', 'fishing', 'manual'].includes(this.state)) return { ok: false, error: 'bot belum terhubung' };
     text = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 250);
     if (!text) return { ok: false, error: 'pesan kosong' };
     const t = Date.now();
-    if (t - this.lastChatSend < 800) return { ok: false, error: 'terlalu cepat' };
+    if (this.chatCooldownRemaining(t) > 0) return { ok: false, error: 'terlalu cepat' };
     this.lastChatSend = t;
     try { b.chat(text); } catch (e) { return { ok: false, error: this.session.redactPassword(e.message) }; }
     // command bisa berisi password -> jangan tampilkan argumennya

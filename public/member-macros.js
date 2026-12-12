@@ -1,0 +1,1583 @@
+(() => {
+  'use strict';
+
+  const panel = document.getElementById('macroPanel');
+  const filters = ['All', 'Running', 'Stopped', 'Auto off'];
+  const groups = {
+    "trigger": {
+      "Join": "Connection",
+      "World change": "Connection",
+      "Teleported": "Connection",
+      "Timer": "Time",
+      "Schedule": "Time",
+      "Night / day": "Time",
+      "Death": "The bot",
+      "Damaged": "The bot",
+      "Bot stops moving": "The bot",
+      "Tool durability": "The bot",
+      "Chat message": "Chat and screens",
+      "Player joins": "Chat and screens",
+      "Window opens": "Chat and screens",
+      "Sign opens": "Chat and screens",
+      "Dialog opens": "Chat and screens",
+      "Player appears": "Nearby",
+      "Player leaves": "Nearby",
+      "Mob appears": "Nearby",
+      "Mob leaves": "Nearby",
+      "Block in range": "Nearby",
+      "Block broken": "Nearby",
+      "Inventory full": "Inventory",
+      "Item appears": "Inventory",
+      "Item disappears": "Inventory"
+    },
+    "step": {
+      "Chat": "Communication",
+      "Write on sign": "Communication",
+      "Left click once": "Clicking",
+      "Hold left click": "Clicking",
+      "Release left click": "Clicking",
+      "Right click once": "Clicking",
+      "Hold right click": "Clicking",
+      "Release right click": "Clicking",
+      "Use GUI": "Inventory",
+      "Use inventory": "Inventory",
+      "Close GUI": "Inventory",
+      "Hold item": "Inventory",
+      "Swap hands": "Inventory",
+      "Drop": "Inventory",
+      "Drop all": "Inventory",
+      "Move": "Movement and bot actions",
+      "Walk to": "Movement and bot actions",
+      "Look": "Movement and bot actions",
+      "Look at entity": "Movement and bot actions",
+      "Look at block": "Movement and bot actions",
+      "Look at variable": "Movement and bot actions",
+      "Sneak once": "Movement and bot actions",
+      "Hold sneak": "Movement and bot actions",
+      "Release sneak": "Movement and bot actions",
+      "Jump once": "Movement and bot actions",
+      "Hold jump": "Movement and bot actions",
+      "Release jump": "Movement and bot actions",
+      "Enable auto eat": "Movement and bot actions",
+      "Disable auto eat": "Movement and bot actions",
+      "Wait": "Timing",
+      "Wait for": "Timing",
+      "If": "Logic",
+      "Repeat": "Logic",
+      "For each": "Logic",
+      "One at a time": "Logic",
+      "Set variable": "Logic"
+    },
+    "stop": {
+      "Player appears": "Nearby",
+      "Player leaves": "Nearby",
+      "Player joins": "Nearby",
+      "Mob appears": "Nearby",
+      "Mob leaves": "Nearby",
+      "Block in range": "Nearby",
+      "Block broken": "Nearby",
+      "Death": "The bot",
+      "Damaged": "The bot",
+      "Bot stops moving": "The bot",
+      "Tool durability": "The bot",
+      "Inventory full": "Inventory",
+      "Item appears": "Inventory",
+      "Item disappears": "Inventory",
+      "Chat message": "Chat and screens",
+      "Window opens": "Chat and screens",
+      "Sign opens": "Chat and screens",
+      "Dialog opens": "Chat and screens",
+      "World change": "World",
+      "Teleported": "World",
+      "Night / day": "World"
+    },
+    "if": {
+      "Has an item": "Inventory",
+      "Item is gone": "Inventory",
+      "Inventory full": "Inventory",
+      "Slot holds item": "Inventory",
+      "Slot is empty": "Inventory",
+      "Tool is worn": "Inventory",
+      "Window is open": "Screens",
+      "Sign is open": "Screens",
+      "Dialog is open": "Screens",
+      "Window slot holds item": "Screens",
+      "Window slot is empty": "Screens",
+      "Entity in view": "Entities",
+      "Entity is gone": "Entities",
+      "Player is online": "Entities",
+      "Health is low": "The bot",
+      "Near a spot": "The bot",
+      "Bot is still": "The bot",
+      "Block in range": "The bot",
+      "In a world": "World",
+      "Time of day": "World",
+      "A variable": "Variables"
+    }
+  };
+  const catalog = Object.fromEntries(Object.entries(groups).map(([role, group]) => [role, Object.keys(group)]));
+  const fields = {
+    Timer: [['seconds', 'Interval (detik)', 'number', 300], ['jitter', 'Jitter (detik)', 'number', 0, true]],
+    Schedule: [['time', 'Jam lokal', 'time', '09:00'], ['zone', 'Zona waktu IANA', 'text', 'Asia/Jakarta']],
+    Damaged: [['damage', 'HP hilang minimal', 'number', 1]],
+    'Chat message': [['contains', 'Pesan mengandung', 'text', ''], ['sender', 'Nama pengirim', 'text', '', true]],
+    'Player joins': [['player', 'Nama pemain', 'text', '', true]],
+    Chat: [['text', 'Pesan atau perintah', 'text', '']],
+    Wait: [['seconds', 'Durasi (detik)', 'number', 2]],
+    'Set variable': [['name', 'Nama variabel', 'text', ''], ['source', 'Sumber', ['Manual', 'Trigger chat'], 'Manual']],
+  };
+  const num = (key, label, value) => [key, label, 'number', value];
+  const text = (key, label, value = '', optional = true) => [key, label, 'text', value, optional];
+  const choice = (key, label, ...values) => [key, label, values, values[0]];
+  const item = text('item', 'Item ID', '', false);
+  const radius = num('radius', 'Radius (blok)', 16);
+  const slot = num('slot', 'Indeks slot', 0);
+  const seconds = num('seconds', 'Durasi (detik)', 2);
+  const timeout = num('timeout', 'Timeout (detik)', 10);
+  const amount = num('amount', 'Jumlah', 1);
+  const hand = choice('hand', 'Tangan', 'Main hand', 'Off hand');
+  const pos = ['x', 'y', 'z'].map(axis => num(axis, axis.toUpperCase(), 0));
+  const world = text('world', 'Dimension ID');
+  const windowFields = [text('windowType', 'Jenis window'), text('title', 'Judul window')];
+  const signFields = [...pos, choice('side', 'Sisi', 'Front', 'Back')];
+  const dialogFields = [text('dialogKind', 'Jenis dialog'), text('dialogId', 'ID dialog'), text('title', 'Judul dialog')];
+  const capacity = choice('capacity', 'Kapasitas', 'No empty slot', 'No room for item');
+  const target = text('target', 'Target');
+  const checkField = ['check', 'Kondisi', catalog.if, 'Health is low'];
+  const repeatChecks = ['Health is low', 'A variable', 'Inventory full', 'Has an item', 'Item is gone',
+    'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty'];
+
+  Object.assign(fields, {
+    'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
+    Teleported: [num('distance', 'Jarak minimum (blok)', 8), world],
+    'Night / day': [choice('period', 'Peralihan', 'Day', 'Night')],
+    'Bot stops moving': [num('epsilon', 'Toleransi (blok)', 0.05), seconds],
+    'Tool durability': [hand, text('item', 'Item ID'), num('remaining', 'Durability tersisa', 10)],
+    'Window opens': windowFields,
+    'Sign opens': signFields,
+    'Dialog opens': dialogFields,
+    'Player appears': [text('player', 'Nama pemain'), radius],
+    'Player leaves': [text('player', 'Nama pemain'), radius],
+    'Mob appears': [text('entity', 'Entity ID'), radius],
+    'Mob leaves': [text('entity', 'Entity ID'), radius],
+    'Block in range': [text('block', 'Block ID', '', false), radius],
+    'Block broken': [text('block', 'Block ID'), radius],
+    'Inventory full': [capacity],
+    'Item appears': [item, amount],
+    'Item disappears': [item, amount],
+    'Write on sign': [...signFields, ...[1, 2, 3, 4].map(n => text('line' + n, 'Baris ' + n))],
+    'Left click once': [target, num('reach', 'Jangkauan (blok)', 4)],
+    'Hold left click': [text('target', 'Target X Y Z atau {{variabel}} (kosong: arah pandang)'), num('maxHold', 'Maksimum tahan (detik)', 300)],
+    'Right click once': [target, hand],
+    'Hold right click': [hand, num('maxHold', 'Maksimum tahan (detik)', 60)],
+    'Use GUI': [...windowFields, slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click'), text('result', 'Konfirmasi chat server (kosong: window ditutup)'), timeout],
+    'Use inventory': [slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click')],
+    'Close GUI': windowFields,
+    'Hold item': [item, hand],
+    'Swap hands': [text('item', 'Item yang diharapkan')],
+    Drop: [item, amount],
+    'Drop all': [choice('dropMode', 'Cakupan', 'Matching item', 'All inventory'), item],
+    Move: [choice('direction', 'Arah', 'Forward', 'Back', 'Left', 'Right'), choice('mode', 'Mode', 'Walk', 'Sprint'), seconds],
+    'Walk to': [...pos, world, num('tolerance', 'Toleransi (blok)', 1), timeout],
+    Look: [num('yaw', 'Yaw (derajat)', 0), num('pitch', 'Pitch (derajat)', 0)],
+    'Look at entity': [text('entity', 'Entity ID atau nama', '', false), radius],
+    'Look at block': [...pos, world],
+    'Look at variable': [text('variable', 'Nama variabel', '', false)],
+    'Sneak once': [num('seconds', 'Durasi (detik)', 1)],
+    'Hold sneak': [num('maxHold', 'Maksimum tahan (detik)', 30)],
+    'Jump once': [timeout],
+    'Hold jump': [num('maxHold', 'Maksimum tahan (detik)', 30)],
+    'Enable auto eat': [num('food', 'Ambang food points', 14), text('foodItem', 'Item makanan')],
+    'Wait for': [choice('check', 'Kondisi', 'Window opens'), timeout, choice('onTimeout', 'Saat timeout', 'Fail', 'Continue')],
+    If: [checkField],
+    Repeat: [choice('repeatMode', 'Mode', 'Fixed count', 'While', 'Until'), num('limit', 'Batas iterasi', 100)],
+    'For each': [choice('collection', 'Sumber', 'Input lines', 'Inventory items', 'Nearby players', 'Nearby entities', 'Blocks in range'), text('binding', 'Nama variabel iterasi', 'entry', false), num('limit', 'Batas hasil', 100)],
+    'One at a time': [text('task', 'Kunci tugas bersama pada server ini', '', false), timeout],
+    'Set variable': [text('name', 'Nama variabel', '', false), choice('source', 'Sumber', 'Manual', 'Trigger chat', 'GUI price', 'Calculation'), choice('valueType', 'Tipe nilai', 'Text', 'Number', 'Boolean')],
+  });
+  const checkFields = {
+    'Has an item': [item, num('minimum', 'Jumlah minimum', 1)],
+    'Item is gone': [item],
+    'Inventory full': [capacity],
+    'Slot holds item': [slot, item, amount],
+    'Slot is empty': [slot],
+    'Tool is worn': fields['Tool durability'],
+    'Window is open': windowFields,
+    'Sign is open': signFields,
+    'Dialog is open': dialogFields,
+    'Window slot holds item': [...windowFields, slot, item, amount],
+    'Window slot is empty': [...windowFields, slot],
+    'Entity in view': [text('entity', 'Entity ID atau nama', '', false), radius, choice('sight', 'Jarak pandang', 'Visible', 'Tracked')],
+    'Entity is gone': [text('entity', 'Entity ID atau nama', '', false), radius],
+    'Player is online': [text('player', 'Nama pemain', '', false)],
+    'Health is low': [num('hp', 'HP maksimum', 8)],
+    'Near a spot': [...pos, world, radius],
+    'Bot is still': fields['Bot stops moving'],
+    'Block in range': fields['Block in range'],
+    'In a world': [text('world', 'Dimension ID', '', false)],
+    'Time of day': [num('fromTick', 'Tick awal', 0), num('toTick', 'Tick akhir', 12000)],
+    'A variable': [text('variable', 'Nama variabel', '', false), choice('operator', 'Operator', '=', '≠', '>', '≥', '<', '≤'), text('operand', 'Nilai pembanding', '', false)],
+  };
+  const blocks = ['Repeat', 'For each', 'One at a time'];
+
+  let bots = [], macros = [], accountKey, draft, selection, history, redo, baseline;
+  let query = '', filter = 'All', zoom = 1, view = 'list', flash = '';
+
+  const node = (tag, className, text) => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  };
+  const button = (text, action, className) => {
+    const el = node('button', className, text);
+    el.type = 'button';
+    if (action) el.addEventListener('click', action);
+    return el;
+  };
+  function disabled(text) {
+    const el = button(text);
+    el.disabled = true;
+    el.title = 'Tersedia setelah runner tersambung';
+    return el;
+  }
+  function select(values, current, change, categories) {
+    const el = node('select');
+    const optionGroups = new Map();
+    for (const value of values) {
+      const option = node('option', '', value);
+      option.value = value;
+      const category = categories?.[value];
+      if (!category) el.append(option);
+      else {
+        if (!optionGroups.has(category)) {
+          const group = node('optgroup');
+          group.label = category;
+          optionGroups.set(category, group);
+          el.append(group);
+        }
+        optionGroups.get(category).append(option);
+      }
+    }
+    el.value = current;
+    el.addEventListener('change', () => change(el.value));
+    return el;
+  }
+  function input(type, value, change) {
+    const el = node(type === 'textarea' ? 'textarea' : 'input');
+    if (type !== 'textarea') el.type = type;
+    if (type === 'number') el.step = 'any';
+    if (type === 'textarea') el.rows = 4;
+    el.value = value ?? '';
+    el.addEventListener('change', () => change(el.value));
+    return el;
+  }
+  function label(text, control) {
+    const el = node('label', 'macro-field');
+    el.append(node('span', '', text), control);
+    return el;
+  }
+  function options(entry) {
+    const {type, config} = entry;
+    const available = [...(fields[type] || [])];
+    if (type === 'Wait for') available.push(...windowFields);
+    if (type === 'Repeat') available.push(config.repeatMode === 'Fixed count' ? num('count', 'Jumlah pengulangan', 3) : ['check', 'Kondisi', repeatChecks, 'Health is low']);
+    if (type === 'For each') {
+      if (config.collection === 'Input lines') available.push(['lines', 'Satu nilai per baris', 'textarea', '', false]);
+      else available.push(text('filter', 'Filter'), ...(config.collection === 'Inventory items' ? [] : [radius]));
+    }
+    if (type === 'Set variable') {
+      const sources = {
+        Manual: [text('value', 'Nilai', '', false)],
+        'GUI price': [...windowFields, slot, item, text('locale', 'Locale angka', 'id-ID')],
+        Calculation: [text('expression', 'Ekspresi aritmetika', '', false)],
+      };
+      available.push(...(sources[config.source] || []));
+    }
+    if (available.some(([key]) => key === 'check') && type !== 'Wait for') available.push(...(checkFields[config.check || checkField[3]] || []));
+    if (config.capacity === 'No room for item') available.push(item);
+    return available.filter(([key]) => key !== 'item' || config.dropMode !== 'All inventory');
+  }
+  function populate(entry) {
+    for (const [key,,,initial] of options(entry)) entry.config[key] ??= initial;
+    for (const [key,,,initial] of options(entry)) entry.config[key] ??= initial;
+    return entry;
+  }
+  function make(type) {
+    const entry = { id: crypto.randomUUID(), type, config: {} };
+    if (type === 'If') Object.assign(entry, { yes: [], no: [] });
+    if (blocks.includes(type)) entry.body = [];
+    return populate(entry);
+  }
+
+  function count(steps) {
+    return steps.reduce((total, step) => total + 1 + (step.yes ? count(step.yes) + count(step.no) : count(step.body || [])), 0);
+  }
+  function read(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+    catch { return fallback; }
+  }
+  function write(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+    catch { return false; }
+  }
+  function autosaveDraft() {
+    if (draft) write(accountKey + ':draft', { draft, baseline });
+  }
+  function dirty() { return draft && JSON.stringify(draft) !== baseline; }
+  function notify(text) {
+    flash = text;
+    panel.querySelector('[role="status"]').textContent = text;
+  }
+  function newMacro() {
+    open({ id: crypto.randomUUID(), name: 'Untitled macro', auto: !!window.BotMCMacroDemo, assignment: { mode: 'explicit', bots: [] },
+      trigger: make('Join'), stops: [], steps: [] }, '');
+    autosaveDraft();
+    panel.querySelector('#macroName').select();
+  }
+  function open(value, saved = JSON.stringify(value)) {
+    draft = structuredClone(value);
+    baseline = saved;
+    selection = null;
+    history = [];
+    redo = [];
+    camera = null;
+    zoom = 1;
+    view = 'editor';
+    flash = '';
+    render();
+  }
+  function updateDraft(change, redraw = true) {
+    history.push(structuredClone(draft));
+    if (history.length > 100) history.shift();
+    redo = [];
+    change();
+    autosaveDraft();
+    if (redraw) redrawEditor();
+    else {
+      const undo = panel.querySelector('[data-macro-history="undo"]');
+      const forward = panel.querySelector('[data-macro-history="redo"]');
+      if (undo) undo.disabled = false;
+      if (forward) forward.disabled = true;
+    }
+  }
+  let camera;
+  let panMode = false;
+  function redrawEditor(focusId) {
+    render();
+    if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+  }
+
+  function locateStep(list, id, depth = 0) {
+    for (const item of list) {
+      if (item.id === id) return {list, item, depth};
+      for (const children of [item.yes, item.no, item.body]) {
+        if (!children) continue;
+        const match = locateStep(children, id, depth + 1);
+        if (match) return match;
+      }
+    }
+  }
+
+  function nesting(item) {
+    if (!item.yes && !item.body) return 0;
+    const children = item.body || [...item.yes, ...item.no];
+    return 1 + Math.max(0, ...children.map(nesting));
+  }
+
+  function rewire(output, input) {
+    const sourceId = output.dataset.source;
+    const targetId = input.dataset.id;
+    const branch = output.dataset.branch;
+    const source = sourceId === draft.trigger.id
+      ? {item: draft.trigger, list: draft.steps, depth: 0}
+      : locateStep(draft.steps, sourceId);
+    const target = locateStep(draft.steps, targetId);
+    if (!source || !target || sourceId === targetId) return notify('Pilih dua node yang berbeda.');
+    if (locateStep([target.item], sourceId)) return notify('Sambungan ini akan membuat siklus.');
+    if (source.depth + (branch ? 1 : 0) + nesting(target.item) > 8) return notify('Batas kedalaman cabang adalah 8.');
+    const destination = branch ? source.item[branch] : source.list;
+    const first = branch || source.item === draft.trigger;
+    const next = destination[first ? 0 : destination.indexOf(source.item) + 1];
+    if (next === target.item && !target.item.cut) return notify('Kedua node sudah terhubung.');
+    updateDraft(() => {
+      const oldIndex = target.list.indexOf(target.item);
+      target.list.splice(oldIndex, 1);
+      const index = first ? 0 : destination.indexOf(source.item) + 1;
+      destination.splice(index, 0, target.item);
+      delete target.item.cut;
+      // Inserting across a severed edge bridges the gap with the new step.
+      if (next?.cut) delete next.cut;
+      if (source.list === target.list && oldIndex === 0 && source.list[0] === source.item) delete source.item.cut;
+      selection = null;
+    });
+    notify('Terhubung · ' + source.item.type + (branch ? ' (' + branch + ')' : '') + ' → ' + target.item.type);
+  }
+
+  function outputPort(item, branch) {
+    const port = node('span','wire-port wire-out');
+    port.dataset.source = item.id;
+    if (branch) port.dataset.branch = branch;
+    port.title = 'Tarik ke step tujuan' + (branch ? ' · ' + branch : '');
+    return port;
+  }
+
+  function enableWiring(viewport, canvas, wires) {
+    let wire;
+    function endpoint(event) {
+      const el = document.elementFromPoint(event.clientX,event.clientY);
+      if (!el || !canvas.contains(el)) return null;
+      if (wire.reverse) return el.closest('.wire-out') || el.closest('.macro-node')?.querySelector('.wire-out');
+      return el.closest('.macro-node[data-role="step"]');
+    }
+    function preview(event) {
+      if (!wire || wire.id !== event.pointerId) return;
+      const target = endpoint(event);
+      wire.hover?.classList.remove('wire-hover');
+      wire.hover = target;
+      target?.classList.add('wire-hover');
+      const root = canvas.getBoundingClientRect();
+      const origin = wire.port.getBoundingClientRect();
+      const x = (origin.left + origin.width/2 - root.left)/zoom;
+      const y = (origin.top + origin.height/2 - root.top)/zoom;
+      const tx = (event.clientX - root.left)/zoom;
+      const ty = (event.clientY - root.top)/zoom;
+      const bend = Math.max(40,Math.abs(tx-x)/2) * (wire.reverse ? -1 : 1);
+      wire.path.setAttribute('d',['M',x,y,'C',x+bend,y,tx-bend,ty,tx,ty].join(' '));
+    }
+    function end(event) {
+      if (!wire || wire.id !== event.pointerId) return;
+      const target = event.type === 'pointerup' ? endpoint(event) : null;
+      const {port,reverse,path,hover} = wire;
+      wire = null;
+      path.remove();
+      hover?.classList.remove('wire-hover');
+      viewport.classList.remove('wiring');
+      if (target) {
+        if (reverse) rewire(target,port.closest('.macro-node'));
+        else rewire(port,target);
+      }
+    }
+    viewport.addEventListener('pointerdown', event => {
+      const port = event.target.closest('.wire-port');
+      if (!port && !wire) return;
+      event.stopImmediatePropagation();
+      if (!port || wire || event.button !== 0) return;
+      event.preventDefault();
+      const path = document.createElementNS(wires.namespaceURI,'path');
+      path.classList.add('pending-wire');
+      wires.append(path);
+      wire = {port, path, id:event.pointerId, reverse:port.classList.contains('wire-in')};
+      viewport.classList.add('wiring');
+      viewport.setPointerCapture(event.pointerId);
+      preview(event);
+    }, true);
+    viewport.addEventListener('pointermove', preview);
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) viewport.addEventListener(type,end);
+    viewport.addEventListener('click',event => {
+      if (event.target.closest('.wire-port')) event.stopPropagation();
+    },true);
+  }
+
+  function bindCanvas(viewport, canvas, tools) {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const wires = document.createElementNS(svgNS, 'svg');
+    wires.classList.add('macro-wires');
+    wires.setAttribute('aria-hidden', 'true');
+    canvas.prepend(wires);
+    enableWiring(viewport, canvas, wires);
+    const edges = [];
+    const frame = canvas.querySelector('.macro-boundary');
+    const incoming = new Map();
+    function connect(a, b) {
+      if (b?.matches('.macro-add')) {
+        incoming.set(b, a);
+        return;
+      }
+      const plus = a?.matches('.macro-add') ? a : null;
+      if (plus) a = incoming.get(plus);
+      if (!a || (!b && !plus)) return;
+      if (b?.dataset.cut) {
+        if (plus) plus.style.visibility = 'hidden';
+        return;
+      }
+      const path = document.createElementNS(svgNS, 'path');
+      wires.append(path);
+      edges.push({ a, b, path, plus });
+    }
+    function trace(line, previous, end) {
+      for (const child of line.children) {
+        if (child.matches('.macro-branches')) {
+          for (const lane of child.children) {
+            connect(previous, lane.firstElementChild);
+            trace(lane.lastElementChild, lane.firstElementChild, child.nextElementSibling);
+          }
+          previous = null;
+        } else if (child.matches('.macro-loop')) {
+          trace(child.lastElementChild, previous, child.nextElementSibling);
+          previous = null;
+        } else {
+          connect(previous, child);
+          previous = child;
+        }
+      }
+      connect(previous, end);
+    }
+    trace(canvas.querySelector('.macro-flow'));
+    const cards = [...canvas.querySelectorAll('.macro-node')];
+    function place(card, point) {
+      card.style.transform = 'translate(' + point.x + 'px,' + point.y + 'px)';
+    }
+    for (const card of cards) {
+      const point = draft.positions?.[card.dataset.id];
+      if (point) place(card, point);
+    }
+    const anchors = new Map();
+    const shapes = [...canvas.querySelectorAll('.macro-flow :is(.macro-node,.macro-join,.macro-chip,.macro-loop)')];
+    function draw() {
+      const root = canvas.getBoundingClientRect();
+      const rects = new Map();
+      function bounds(el) {
+        if (!rects.has(el)) rects.set(el, el.getBoundingClientRect());
+        return rects.get(el);
+      }
+      const boxes = shapes.map(bounds);
+      const minX = (Math.min(...boxes.map(box => box.left)) - root.left) / zoom;
+      let maxX = (Math.max(...boxes.map(box => box.right)) - root.left) / zoom;
+      const minY = (Math.min(...boxes.map(box => box.top)) - root.top) / zoom;
+      const maxY = (Math.max(...boxes.map(box => box.bottom)) - root.top) / zoom;
+      for (const {plus} of edges) {
+        if (!plus || anchors.has(plus)) continue;
+        const box = bounds(plus);
+        anchors.set(plus, {x: (box.left + box.width/2 - root.left)/zoom, y: (box.top + box.height/2 - root.top)/zoom});
+      }
+      for (const {a, b, path, plus} of edges) {
+        const left = bounds(a), right = b && bounds(b);
+        const x = (left.right - root.left) / zoom;
+        const y = (left.top + left.height / 2 - root.top) / zoom;
+        const tx = right ? (right.left - root.left) / zoom : x + 42;
+        const ty = right ? (right.top + right.height / 2 - root.top) / zoom : y;
+        if (plus) {
+          // Symmetric handles place the cubic midpoint halfway between its endpoints.
+          const midX = right ? (x + tx)/2 : tx;
+          const midY = (y + ty)/2;
+          const origin = anchors.get(plus);
+          place(plus, {x: midX - origin.x, y: midY - origin.y});
+          maxX = Math.max(maxX, midX + 16);
+        }
+        const bend = Math.max(12, Math.abs(tx - x) * .48, Math.min(85, Math.abs(ty-y) * .5));
+        path.setAttribute('d', ['M', x,y,'C',x+bend,y,tx-bend,ty,tx,ty].join(' '));
+      }
+      frame.style.left = minX - 30 + 'px';
+      frame.style.width = Math.max(370, maxX - minX + 60) + 'px';
+      const padding = 52 + frame.firstElementChild.offsetHeight / 2;
+      frame.style.top = minY - padding + 'px';
+      frame.style.height = maxY - minY + padding + 66 + 'px';
+    }
+    function paint() {
+      canvas.style.transform = 'translate(' + camera.x + 'px,' + camera.y + 'px) scale(' + zoom + ')';
+      viewport.style.backgroundPosition = camera.x + 'px ' + camera.y + 'px, center';
+      const period = Math.max(9, 23 * zoom);
+      viewport.style.backgroundSize = period + 'px ' + period + 'px, cover';
+      tools.querySelector('output').textContent = Math.round(zoom * 100) + '%';
+    }
+    function fit(initial = false) {
+      const rect = canvas.getBoundingClientRect();
+      draw();
+      const boxes = [frame.getBoundingClientRect(), frame.firstElementChild.getBoundingClientRect()];
+      const scale = camera ? zoom : 1;
+      const left = (Math.min(...boxes.map(box => box.left)) - rect.left) / scale;
+      const top = (Math.min(...boxes.map(box => box.top)) - rect.top) / scale;
+      const width = (Math.max(...boxes.map(box => box.right)) - rect.left) / scale - left;
+      const height = (Math.max(...boxes.map(box => box.bottom)) - rect.top) / scale - top;
+      const available = viewport.clientWidth - 64;
+      const vertical = viewport.clientHeight - 112;
+      zoom = Math.max(initial ? .76 : .04, Math.min(1, available / width, vertical / height));
+      camera = {x: Math.max(28, (viewport.clientWidth - width * zoom) / 2) - left * zoom,
+        y: Math.max(20, (viewport.clientHeight - 50 - height * zoom) / 2) - top * zoom};
+      paint();
+      draw();
+    }
+    function magnify(next, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+      next = Math.max(.04, Math.min(2.5, next));
+      camera.x = x - (x - camera.x) * next / zoom;
+      camera.y = y - (y - camera.y) * next / zoom;
+      zoom = next;
+      paint();
+    }
+    const pointers = new Map();
+    let drag, pinch, moved = false;
+    function distance() {
+      const [a, b] = pointers.values();
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+    viewport.addEventListener('pointerdown', event => {
+      if (event.button > 1 || event.target.closest('summary,.macro-picker,.macro-stops')) return;
+      const card = event.target.closest('.macro-node');
+      pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+      if (pointers.size === 2 && !drag?.card) {
+        pinch = distance();
+        drag = null;
+        return;
+      }
+      if (pointers.size > 1) return;
+      moved = false;
+      const active = card && !panMode && event.button === 0 ? card : null;
+      drag = { id: event.pointerId, card: active, x: event.clientX, y: event.clientY,
+        start: active ? draft.positions?.[active.dataset.id] || {x:0,y:0} : {...camera} };
+      (card || viewport).setPointerCapture(event.pointerId);
+    });
+    viewport.addEventListener('pointermove', event => {
+      if (!pointers.has(event.pointerId)) return;
+      pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+      if (pinch && pointers.size === 2) {
+        const [a,b] = pointers.values();
+        const rect = viewport.getBoundingClientRect();
+        const next = distance();
+        magnify(zoom * next / pinch, (a.x+b.x)/2 - rect.left, (a.y+b.y)/2 - rect.top);
+        pinch = next;
+        moved = true;
+        return;
+      }
+      if (!drag || drag.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (!moved && Math.hypot(dx,dy) < 4) return;
+      moved = true;
+      viewport.classList.add('is-panning');
+      if (drag.card) {
+        drag.point = {x: drag.start.x + dx/zoom, y: drag.start.y + dy/zoom};
+        place(drag.card, drag.point);
+        draw();
+      } else {
+        camera = {x: drag.start.x + dx, y: drag.start.y + dy};
+        paint();
+      }
+    });
+    function finish(event) {
+      pointers.delete(event.pointerId);
+      if (pointers.size < 2) pinch = null;
+      if (drag?.id !== event.pointerId) return;
+      viewport.classList.remove('is-panning');
+      if (drag.point) {
+        updateDraft(() => {
+          draft.positions ??= {};
+          draft.positions[drag.card.dataset.id] = drag.point;
+        }, false);
+      }
+      drag = null;
+    }
+    for (const type of ['pointerup','pointercancel','lostpointercapture']) viewport.addEventListener(type, finish);
+    viewport.addEventListener('click', event => {
+      if (event.detail && event.target.closest('.macro-node') && (moved || panMode)) event.stopPropagation();
+    }, true);
+    viewport.addEventListener('wheel', event => {
+      if (event.target.closest('.macro-picker')) return;
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      if (event.ctrlKey || event.metaKey) {
+        magnify(zoom * Math.exp(-event.deltaY * .005), event.clientX - rect.left, event.clientY - rect.top);
+      } else {
+        camera.x -= event.shiftKey ? event.deltaY : event.deltaX;
+        camera.y -= event.shiftKey ? 0 : event.deltaY;
+        paint();
+      }
+    }, {passive:false});
+    function tool(symbol, title, action) {
+      const el = button(symbol, action);
+      el.title = title;
+      el.setAttribute('aria-label', title);
+      return el;
+    }
+    const pan = tool('✥', 'Mode geser canvas', () => {
+      panMode = !panMode;
+      syncMode();
+    });
+    function syncMode() {
+      pan.setAttribute('aria-pressed', String(panMode));
+      viewport.classList.toggle('pan-only', panMode);
+    }
+    syncMode();
+    tools.prepend(pan, tool('−','Zoom out',()=>magnify(zoom/1.2)), node('output'),
+      tool('+','Zoom in',()=>magnify(zoom*1.2)), tool('⛶','Fit view',()=>fit()));
+    if (!camera) fit(true);
+    else { paint(); draw(); }
+  }
+
+  function restore(from, to) {
+    if (!from.length) return;
+    to.push(structuredClone(draft));
+    draft = from.pop();
+    autosaveDraft();
+    redrawEditor();
+  }
+  function leave() {
+    if (dirty() && !confirm('Buang perubahan draft yang belum disimpan?')) return;
+    draft = null;
+    write(accountKey + ':draft', null);
+    view = 'list';
+    flash = '';
+    render();
+  }
+  window.addEventListener('beforeunload', (event) => {
+    if (!dirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  function targets(macro) {
+    return macro.assignment.mode === 'allAccessible' ? bots : bots.filter(bot => macro.assignment.bots.includes(bot.name));
+  }
+  function describe(item) {
+    const c = item.config;
+    switch (item.type) {
+      case 'Timer': return 'Setiap ' + (c.seconds % 60 === 0 ? c.seconds / 60 + ' menit' : c.seconds + ' detik') + (c.jitter ? ' ± ' + c.jitter + ' dtk' : '');
+      case 'Schedule': return 'Setiap hari ' + c.time + ' · ' + c.zone;
+      case 'Chat message': return c.contains;
+      case 'Chat': return c.text;
+      case 'Wait': return c.seconds + ' detik';
+      case 'If': return c.check === 'Has an item' ? c.minimum + '× ' + (c.item || '').replace(/^minecraft:/, '').replaceAll('_', ' ') : c.check === 'Health is low' ? 'HP ≤ ' + c.hp : c.check;
+      case 'Hold item': return c.item + ' · ' + c.hand;
+      case 'Hold left click': return (c.target || 'Arah pandang') + ' · maks ' + c.maxHold + ' detik';
+      case 'Tool durability': return (c.item || c.hand) + ' · ≤ ' + c.remaining;
+      case 'Wait for': return (c.title || 'Window opens') + ' · ' + c.timeout + ' detik';
+      case 'Close GUI': return c.title || 'Tutup window macro';
+      case 'Use GUI': return [c.item, c.title].filter(Boolean).join(' · ');
+      case 'Repeat': return c.repeatMode === 'Fixed count' ? c.count + ' kali' : c.repeatMode + ' · ' + c.check;
+      case 'For each': return c.collection + ' → ' + c.binding;
+      case 'One at a time': return c.task;
+      case 'Set variable': return c.name + ' · ' + c.source;
+      case 'Damaged': return '≥ ' + c.damage + ' HP';
+      case 'Window opens': return [c.title, c.windowType].filter(Boolean).join(' · ');
+      case 'Item appears':
+      case 'Item disappears': return '≥ ' + (c.amount ?? 1) + '× ' + c.item;
+      default: return c.player || '';
+    }
+  }
+
+  function rows(items, container) {
+    container.replaceChildren();
+    if (!items.length) {
+      const empty = node('div', 'macro-empty');
+      empty.append(node('strong', '', macros.length ? 'Tidak ada hasil' : 'Belum ada macro'),
+        macros.length ? button('Reset filter', () => { filter = 'All'; query = ''; render(); }) : button('New macro', newMacro, 'p'));
+      container.append(empty);
+      return;
+    }
+    const table = node('table', 'macro-table');
+    const heading = table.createTHead().insertRow();
+    for (const title of ['Macro', 'Runs when', 'Stops when', 'Bots', 'Status', 'Last run', 'Auto', 'Aksi']) {
+      const cell = node('th', '', title);
+      cell.scope = 'col';
+      heading.append(cell);
+    }
+    const body = table.createTBody();
+    for (const macro of items) {
+      const row = body.insertRow();
+      const affected = targets(macro);
+      const actions = node('details', 'macro-menu');
+      const summary = node('summary', '', '⋯');
+      summary.setAttribute('aria-label', 'Aksi ' + macro.name);
+      actions.append(summary, button('Edit', () => open(macro)), button('Duplicate', () => {
+        const copy = { ...structuredClone(macro), id: crypto.randomUUID(), name: macro.name + ' (salinan)', auto:false };
+        delete copy.version;
+        open(copy, '');
+        autosaveDraft();
+      }), window.BotMCMacroDemo ? disabled('Run now') : button('Run now',() => serverAction('run',macro.id)),
+        window.BotMCMacroDemo ? disabled('Stop') : button('Stop',() => serverAction('stop',macro.id)), button('Delete', () => {
+        if (!confirm('Hapus “' + macro.name + '” dari browser ini?')) return;
+        if (!window.BotMCMacroDemo) { void serverAction('delete',macro.id); return; }
+        const next = macros.filter(item => item.id !== macro.id);
+        if (!write(accountKey, next)) { notify('Penyimpanan browser tidak tersedia.'); return; }
+        macros = next;
+        render();
+      }));
+      const name = node('div', 'macro-cell-name');
+      name.append(button(macro.name, () => open(macro), 'macro-link'), node('small', '', count(macro.steps) + ' step'));
+      const botDetails = node('details', 'macro-bot-details');
+      botDetails.append(node('summary', '', macro.assignment.mode === 'allAccessible'
+        ? 'Semua bot (' + affected.length + ')' : affected.map(bot => bot.name).join(', ') || '—'));
+      const botList = node('ul');
+      for (const bot of affected) botList.append(node('li', '', bot.name + ' · ' + bot.state));
+      if (affected.length) botDetails.append(botList);
+      else botDetails.append(node('p', '', 'Tidak ada bot yang tersedia.'));
+      const values = [
+        name, node('span', 'macro-chip macro-trigger', macro.trigger.type + (describe(macro.trigger) ? ' · ' + describe(macro.trigger) : '')),
+        macro.stops.map(item => item.type).join(', ') || '—',
+        botDetails,
+        statusOf(macro), lastRun.get(macro.id) || '—', autoControl(macro, false), actions,
+      ];
+      values.forEach((value, index) => {
+        const cell = row.insertCell();
+        cell.dataset.label = heading.cells[index].textContent;
+        if (typeof value === 'string') cell.textContent = value;
+        else cell.append(value);
+      });
+    }
+    container.append(table);
+  }
+
+  function listScreen() {
+    const top = node('div', 'macro-toolbar');
+    const title = node('h2', '', 'Macros');
+    const search = node('input');
+    search.type = 'search';
+    search.placeholder = 'Cari macro';
+    search.setAttribute('aria-label', 'Cari macro');
+    search.value = query;
+    top.append(title, search, button('+ New macro', newMacro, 'p'));
+    const tabs = node('div', 'macro-filters');
+    const table = node('div', 'macro-table-wrap');
+    const refresh = () => {
+      const matches = macros.filter(item => item.name.toLowerCase().includes(query.trim().toLowerCase()));
+      rows(matches.filter(matchesFilter), table);
+    };
+    search.addEventListener('input', () => { query = search.value; refresh(); });
+    for (const name of filters) {
+      const tab = button(name, () => {
+        filter = name;
+        for (const item of tabs.children) item.setAttribute('aria-pressed', String(item === tab));
+        refresh();
+      });
+      tab.setAttribute('aria-pressed', String(name === filter));
+      tabs.append(tab);
+    }
+    panel.append(top, node('p','macro-summary',macros.length + ' macro · ' + macros.filter(m => m.auto).length + ' Auto'), tabs, table);
+    refresh();
+  }
+
+  function validate(macro) {
+    const errors = new Map();
+    if (!macro.name.trim()) errors.set('name', 'Isi nama macro.');
+    if (macro.assignment.mode === 'explicit' && targets(macro).length !== macro.assignment.bots.length) {
+      errors.set('bots', 'Hapus bot yang aksesnya sudah berubah.');
+    }
+    if (macro.assignment.mode === 'explicit' && !targets(macro).length) errors.set('bots', 'Pilih minimal satu bot.');
+    function check(item) {
+      for (const [key, caption, type, , optional] of options(item)) {
+        const value = item.config[key];
+        let message;
+        if (!optional && (value === '' || value == null)) message = 'Isi ' + caption.toLowerCase() + '.';
+        if (type === 'number' && value !== '') {
+          const signed = ['x', 'y', 'z', 'yaw', 'pitch'].includes(key);
+          const lower = ['seconds', 'timeout', 'maxHold', 'count', 'limit', 'amount', 'minimum'].includes(key) ? 1 : 0;
+          const numeric = Number(value);
+          if (!Number.isFinite(numeric) || (!signed && numeric < lower)) message = caption + ' di luar batas.';
+        }
+        if (key === 'value' && item.config.valueType === 'Number' && value && !Number.isFinite(Number(value))) {
+          message = 'Masukkan angka yang valid.';
+        }
+        if (key === 'value' && item.config.valueType === 'Boolean' && !/^(true|false)$/i.test(value || '')) {
+          message = 'Gunakan true atau false.';
+        }
+        if (key === 'zone' && value) {
+          try { new Intl.DateTimeFormat('id', { timeZone: value }); }
+          catch { message = 'Zona waktu tidak dikenal.'; }
+        }
+        if (message) {
+          if (!errors.has(item.id)) errors.set(item.id, {});
+          errors.get(item.id)[key] = message;
+        }
+      }
+      if (item.yes) [...item.yes, ...item.no].forEach(check);
+      if (item.body) item.body.forEach(check);
+    }
+    [macro.trigger, ...macro.stops, ...macro.steps].forEach(check);
+    return errors;
+  }
+  async function save() {
+    const errors = validate(draft);
+    if (!targets(draft).length) return notify('Pilih minimal satu bot.');
+    if (errors.size) { redrawEditor(); notify('Periksa field dan node yang ditandai.'); return; }
+    const existing = macros.some(item => item.id === draft.id);
+    if (!window.BotMCMacroDemo) {
+      const editing = draft;
+      const snapshot = structuredClone(draft);
+      const result = await serverAction('save', snapshot.id, {macro:snapshot});
+      if (!result) return;
+      if (draft === editing) {
+        draft.version = result.macro.version;
+        baseline = JSON.stringify(result.macro);
+        if (dirty()) autosaveDraft();
+        else write(accountKey + ':draft',null);
+        redrawEditor();
+        notify('Disimpan · ' + draft.name);
+      }
+      return;
+    }
+    const next = existing ? macros.map(item => item.id === draft.id ? draft : item) : [...macros, draft];
+    if (!write(accountKey, next)) { notify('Penyimpanan browser tidak tersedia.'); return; }
+    macros = structuredClone(next);
+    baseline = JSON.stringify(draft);
+    write(accountKey + ':draft', null);
+    redrawEditor();
+    notify((existing ? 'Disimpan · ' : 'Dibuat · ') + draft.name);
+  }
+
+  function picker(title, role, choose, depth = 0) {
+    const menu = node('details', 'macro-add');
+    const summary = node('summary', '', title);
+    summary.setAttribute('aria-label', title === '+' ? 'Sisip step' : title);
+    const list = node('div', 'macro-picker');
+    const search = node('input');
+    search.type = 'search';
+    search.placeholder = role === 'step' ? 'Cari step…' : 'Cari kondisi…';
+    search.setAttribute('aria-label', search.placeholder);
+    const items = node('div', 'macro-picker-items');
+    list.append(search, items);
+    menu.append(summary, list);
+    if (role === 'step' && count(draft.steps) >= 100) {
+      list.replaceChildren(node('span', '', 'Maksimum 100 step'));
+      return menu;
+    }
+    let category;
+    for (const type of catalog[role]) {
+      if ((type === 'If' || blocks.includes(type)) && depth >= 8) continue;
+      if (groups[role][type] !== category) {
+        category = groups[role][type];
+        items.append(node('small', 'macro-picker-group', category));
+      }
+      items.append(button(type, () => choose(type)));
+    }
+    search.addEventListener('input', () => {
+      const query = search.value.trim().toLowerCase();
+      for (const option of items.querySelectorAll('button')) option.hidden = !option.textContent.toLowerCase().includes(query);
+      for (const heading of items.querySelectorAll('small')) {
+        let next = heading.nextElementSibling;
+        let visible = false;
+        while (next?.tagName === 'BUTTON') {
+          visible ||= !next.hidden;
+          next = next.nextElementSibling;
+        }
+        heading.hidden = !visible;
+      }
+    });
+    if (list.showPopover) {
+      list.popover = 'auto';
+      list.addEventListener('toggle', event => {
+        if (event.newState === 'closed') menu.open = false;
+      });
+    }
+    menu.addEventListener('toggle', () => {
+      if (!menu.isConnected) return;
+      if (!menu.open) {
+        if (list.matches(':popover-open')) list.hidePopover();
+        return;
+      }
+      if (list.showPopover) {
+        list.showPopover();
+        const anchor = summary.getBoundingClientRect();
+        const box = list.getBoundingClientRect();
+        const scale = box.width / list.offsetWidth;
+        const top = anchor.bottom + box.height + 12 < innerHeight ? anchor.bottom + 6 : anchor.top - box.height - 6;
+        list.style.left = Math.max(6, Math.min(anchor.left, innerWidth - box.width - 8)) / scale + 'px';
+        list.style.top = Math.max(6, top) / scale + 'px';
+      }
+      search.focus({ preventScroll: true });
+    });
+    return menu;
+  }
+  function insertion(line, index, depth) {
+    return picker('+', 'step', type => {
+      const entry = make(type);
+      updateDraft(() => { line.splice(index, 0, entry); selection = entry.id; });
+    }, depth);
+  }
+
+  function editor() {
+    const errors = validate(draft);
+    const toolbar = node('div', 'macro-toolbar macro-editor-bar');
+    const name = input('text', draft.name, value => updateDraft(() => { draft.name = value; }, false));
+    name.id = 'macroName';
+    name.addEventListener('keydown', event => { if (event.key === 'Enter') name.blur(); });
+    name.placeholder = 'Nama macro';
+    name.setAttribute('aria-label', 'Nama macro');
+    if (errors.has('name')) name.setAttribute('aria-invalid', 'true');
+    const group = node('details', 'macro-assignment');
+    const assigned = targets(draft);
+    group.append(node('summary', '', draft.assignment.mode === 'allAccessible' ? 'Semua bot (' + assigned.length + ')' : assigned.length === 1 ? assigned[0].name : assigned.length ? assigned.length + ' bot' : 'Pilih bot'));
+    group.append(label('Server', node('span', '', 'Server BotMC saat ini')));
+    group.append(label('Cakupan bot', select(['Semua bot', 'Pilih bot'], draft.assignment.mode === 'allAccessible' ? 'Semua bot' : 'Pilih bot',
+      mode => updateDraft(() => { draft.assignment.mode = mode === 'Semua bot' ? 'allAccessible' : 'explicit'; }))));
+    if (draft.assignment.mode === 'explicit') {
+      const names = new Set([...bots.map(bot => bot.name), ...draft.assignment.bots]);
+      for (const name of names) {
+        const box = node('input');
+        box.type = 'checkbox';
+        box.checked = draft.assignment.bots.includes(name);
+        box.addEventListener('change', () => {
+          updateDraft(() => {
+            draft.assignment.bots = box.checked ? [...draft.assignment.bots, name] : draft.assignment.bots.filter(bot => bot !== name);
+          });
+          panel.querySelector('.macro-assignment').open = true;
+        });
+        group.append(label(name + (bots.some(bot => bot.name === name) ? '' : ' · akses berubah'), box));
+      }
+    }
+    if (errors.has('bots')) group.append(node('small', 'macro-error', errors.get('bots')));
+    const actions = node('details', 'macro-menu');
+    actions.append(node('summary', '', '⋯'),
+      window.BotMCMacroDemo ? disabled('Run now') : button('Run now',() => {
+        if (dirty()) return notify('Simpan perubahan sebelum Run now.');
+        void serverAction('run',draft.id);
+      }),
+      window.BotMCMacroDemo ? disabled('Stop') : button('Stop',() => serverAction('stop',draft.id)),
+      window.BotMCMacroDemo ? disabled('Dry run') : button('Dry run', async () => {
+        const result = await serverAction('dry',draft.id,{macro:draft});
+        if (result) notify('Dry run · ' + (result.trace.join(' → ') || 'Tidak ada step'));
+      }));
+    const trigger = button(describe(draft.trigger) || draft.trigger.type, () => { selection = draft.trigger.id; redrawEditor(); }, 'macro-trigger');
+    const back = button('‹ Macros', leave, 'macro-back');
+    const brand = node('strong', 'macro-brand', 'BotMC');
+    brand.prepend(document.querySelector('#memberNav [data-view="macros"] svg').cloneNode(true));
+    actions.querySelector('summary').setAttribute('aria-label', 'Aksi macro');
+    const identity = node('div', 'macro-identity');
+    identity.append(brand, back, name);
+    const scope = node('div', 'macro-scope');
+    scope.append(group, trigger);
+    const saveButton = button('Save', save, 'p');
+    saveButton.disabled = !assigned.length;
+    if (!assigned.length) saveButton.title = 'Pilih minimal satu bot';
+    const testing = testControls(assigned);
+    toolbar.append(identity, scope, testing, autoControl(draft, true), saveButton, actions);
+    if (errors.has('name')) toolbar.append(node('small', 'macro-error', errors.get('name')));
+    const stops = node('div', 'macro-stops');
+    stops.setAttribute('aria-label', 'Stop conditions');
+    for (const item of draft.stops) {
+      const chip = button(item.type, () => { selection = item.id; redrawEditor(); }, 'macro-chip');
+      if (errors.has(item.id)) chip.classList.add('macro-invalid');
+      stops.append(chip);
+    }
+    stops.prepend(picker('+ Add stop condition', 'stop', type => {
+      const item = make(type);
+      updateDraft(() => { draft.stops.push(item); selection = item.id; });
+    }));
+
+    const shell = node('div', 'macro-editor');
+    const viewport = node('div', 'macro-viewport');
+    viewport.tabIndex = 0;
+    viewport.setAttribute('aria-label', 'Canvas macro. Geser dengan scroll atau tombol pan.');
+    const canvas = node('div', 'macro-canvas');
+    let selected;
+    let removeSelected;
+    let role;
+    let stepNumber = 0;
+    function card(item, kind, remove) {
+      if (item.id === selection) { selected = item; role = kind; removeSelected = remove; }
+      const el = button('', null, 'macro-node');
+      if (kind === 'trigger') bindNodeMenu(el, item);
+      el.id = 'macro-node-' + item.id;
+      el.setAttribute('aria-pressed', String(item.id === selection));
+      if (errors.has(item.id)) el.classList.add('macro-invalid');
+      const category = groups[kind][item.type];
+      el.dataset.id = item.id;
+      if (kind === 'step') {
+        const port = node('span','wire-port wire-in');
+        port.title = 'Tarik dari output step lain atau tarik ke sumber';
+        el.append(port);
+      }
+      if (!item.yes && !item.body) el.append(outputPort(item));
+      if (item.cut) el.dataset.cut = 'true';
+      el.dataset.category = category;
+      el.dataset.role = kind;
+      const glyph = node('i', 'macro-node-icon');
+      const icon = { Communication: 'chat', Inventory: 'utility', Logic: 'macros', Clicking: 'bots' }[category];
+      if (icon) glyph.append(document.querySelector('#memberNav [data-view="' + icon + '"] svg').cloneNode(true));
+      else glyph.classList.add('macro-clock');
+      glyph.setAttribute('aria-hidden', 'true');
+      const content = node('div', 'macro-node-copy');
+      content.append(node('strong', '', item.type), node('span', '', item.cut ? 'Not connected' : describe(item) || category));
+      el.title = [item.type, describe(item)].filter(Boolean).join(' · ');
+      el.append(node('small', '', kind === 'trigger' ? 'Trigger' : 'Step ' + (++stepNumber)), glyph, content);
+      return el;
+    }
+    function flow(steps, depth, start) {
+      const line = node('div', 'macro-flow');
+      if (start) line.append(start);
+      line.append(insertion(steps, 0, depth));
+      steps.forEach((item, index) => {
+        const stepCard = card(item, 'step', () => steps.splice(index, 1));
+        bindNodeMenu(stepCard, item, steps, index);
+        line.append(stepCard);
+        if (item.yes) {
+          const branches = node('div', 'macro-branches');
+          for (const [caption, branch] of [['Yes', item.yes], ['No', item.no]]) {
+            const lane = node('div', 'macro-branch');
+            lane.append(node('span', 'macro-chip', caption), flow(branch, depth + 1));
+            lane.firstElementChild.append(outputPort(item,caption.toLowerCase()));
+            branches.append(lane);
+          }
+          const join = node('span','macro-join','End if');
+          join.append(outputPort(item));
+          line.append(branches, join);
+        }
+        if (item.body) {
+          const loop = node('div', 'macro-loop');
+          loop.append(node('span', '', 'Badan ' + item.type), flow(item.body, depth + 1));
+          loop.firstElementChild.append(outputPort(item,'body'));
+          const end = node('span','macro-join','End');
+          end.append(outputPort(item));
+          line.append(loop, end);
+        }
+        line.append(insertion(steps, index + 1, depth));
+      });
+      return line;
+    }
+    canvas.append(flow(draft.steps, 0, card(draft.trigger, 'trigger')));
+    const stop = draft.stops.find(item => item.id === selection);
+    if (stop) { selected = stop; role = 'stop'; removeSelected = () => { draft.stops = draft.stops.filter(item => item !== stop); }; }
+    viewport.append(canvas);
+    shell.append(viewport);
+    if (selected) {
+      const inspector = node('aside', 'macro-inspector');
+      inspector.setAttribute('aria-label', 'Pengaturan node');
+      const heading = node('div', 'macro-inspector-head');
+      heading.append(node('strong', '', 'Pengaturan ' + role), button('Tutup', () => {
+        selection = null;
+        redrawEditor('macro-node-' + selected.id);
+      }));
+      inspector.append(heading, label(role === 'trigger' ? 'Runs when' : 'Jenis', select(catalog[role], selected.type, type => {
+        updateDraft(() => {
+          const replacement = { ...make(type), id: selected.id };
+          for (const key of Object.keys(selected)) delete selected[key];
+          Object.assign(selected, replacement);
+        });
+      }, groups[role])));
+      if (selected.yes?.length || selected.no?.length || selected.body?.length) inspector.querySelector('select').disabled = true;
+      for (const [key, caption, type, initial] of options(selected)) {
+        const onChange = value => {
+          updateDraft(() => {
+            selected.config[key] = type === 'number' && value !== '' ? Number(value) : value;
+            populate(selected);
+          }, false);
+          if (Array.isArray(type)) redrawEditor('macro-field-' + key);
+        };
+        const current = selected.config[key] ?? initial;
+        const control = Array.isArray(type) ? select(type, current, onChange, key === 'check' ? groups.if : undefined) : input(type, current, onChange);
+        control.id = 'macro-field-' + key;
+        const field = label(caption, control);
+        if (errors.get(selected.id)?.[key]) {
+          control.setAttribute('aria-invalid', 'true');
+          const id = control.id + '-error';
+          control.setAttribute('aria-describedby', id);
+          const message = node('small', 'macro-error', errors.get(selected.id)[key]);
+          message.id = id;
+          field.append(message);
+        }
+        inspector.append(field);
+      }
+      if (role === 'trigger') {
+        if (selected.type === 'Inventory full') {
+          const initial = node('input');
+          initial.type = 'checkbox';
+          initial.checked = selected.config.fireAlreadyFull !== false;
+          initial.onchange = () => updateDraft(() => { selected.config.fireAlreadyFull = initial.checked; }, false);
+          inspector.append(label('Jalankan juga jika inventory sudah penuh', initial));
+        }
+        const cooldown = input('number', selected.config.cooldown ?? 0, value => {
+          updateDraft(() => { selected.config.cooldown = Math.max(0, Number(value) || 0); }, false);
+        });
+        cooldown.min = 0;
+        inspector.append(label('Jeda sebelum run berikutnya (detik)', cooldown));
+      }
+      if (removeSelected) inspector.append(button('Hapus ' + role, () => {
+        if ((selected.yes?.length || selected.no?.length || selected.body?.length) && !confirm('Hapus node beserta semua step di dalamnya?')) return;
+        updateDraft(() => { removeSelected(); selection = null; });
+      }));
+      shell.append(inspector);
+    }
+    const tools = node('div', 'macro-tools');
+    const undo = button('Undo', () => restore(history, redo));
+    const again = button('Redo', () => restore(redo, history));
+    undo.disabled = !history.length;
+    again.disabled = !redo.length;
+    undo.dataset.macroHistory = 'undo';
+    again.dataset.macroHistory = 'redo';
+    undo.title = 'Undo';
+    again.title = 'Redo';
+    tools.append(undo, again);
+    const counter = node('small', 'macro-count', count(draft.steps) + ' / 100 step');
+    toolbar.insertBefore(counter, testing);
+    const workspace = node('div', 'macro-workspace');
+    const boundary = node('div', 'macro-boundary');
+    boundary.append(stops, node('span', 'macro-stop-label', 'Stops the macro'));
+    canvas.append(boundary);
+    const mobile = node('div','macro-mobile');
+    if (smallScreen.matches) {
+      const switchView = button(phoneCanvas ? 'Daftar' : 'Canvas', () => { phoneCanvas = !phoneCanvas; camera = null; zoom = 1; render(); }, 'phone-view');
+      toolbar.insertBefore(switchView,actions);
+      workspace.classList.toggle('phone-canvas', phoneCanvas);
+    }
+    const settings = node('div','phone-settings');
+    function setting(caption, control) {
+      const line = node('div','phone-setting');
+      line.append(node('span','phone-label',caption),control);
+      settings.append(line);
+    }
+    if (smallScreen.matches) {
+      const toggle = toolbar.querySelector('.macro-switch') || toolbar.querySelector('button[disabled]:not(.p)');
+      if (toggle && !testing.contains(toggle)) {
+        toggle.textContent = draft.auto ? 'On · sesuai trigger' : 'Off';
+        setting('Auto',toggle);
+      }
+      setting('When', button(describe(draft.trigger) || draft.trigger.type, () => {
+        selection = draft.trigger.id;
+        redrawEditor();
+      },'phone-when'));
+      group.querySelector('summary').textContent = draft.assignment.mode === 'allAccessible'
+        ? 'Semua bot (' + assigned.length + ')' : assigned.map(bot => bot.name).join(', ') || 'Pilih bot';
+      setting('Bots',group);
+      scope.remove();
+      counter.remove();
+      const rename = button('✎', () => name.select(),'phone-rename');
+      rename.setAttribute('aria-label','Ubah nama macro');
+      identity.append(rename);
+    }
+    const mobileStops = node('div','mobile-stops');
+    for (const stop of draft.stops) mobileStops.append(button(stop.type, () => { selection = stop.id; redrawEditor(); }));
+    mobileStops.append(picker('+ Add stop condition','stop', type => {
+      const entry = make(type);
+      updateDraft(() => { draft.stops.push(entry); selection = entry.id; });
+    }));
+    setting('Stops', mobileStops);
+    const heading = node('div','phone-heading');
+    heading.append(node('strong','','STEPS'), node('span','',count(draft.steps) + ' / 100'));
+    mobile.append(settings,heading);
+    function outline(steps, depth) {
+      const list = node('div','mobile-steps');
+      steps.forEach((step,index) => {
+        const wrapper = node('div','phone-step');
+        const row = button('', null, 'phone-edit');
+        bindNodeMenu(row, step, steps, index);
+        const icon = canvas.querySelector('#' + CSS.escape('macro-node-' + step.id))?.querySelector('i') ||
+          canvas.querySelectorAll('.macro-node')[0].querySelector('i');
+        const copy = node('span','phone-copy');
+        copy.append(node('strong','',step.type), node('small','',step.cut ? 'Not connected' : describe(step)));
+        row.append(node('span','phone-index',index+1), icon.cloneNode(true), copy);
+        const more = button('⋯',event => stepMenu(step,steps,index,event.clientX,event.clientY),'phone-more');
+        more.setAttribute('aria-label','Aksi ' + step.type);
+        wrapper.append(row,more);
+        list.append(wrapper);
+        for (const key of ['yes','no','body']) {
+          if (step[key]) list.append(node('strong','',key.toUpperCase()),outline(step[key],depth+1));
+        }
+      });
+      list.append(picker('+ Add step','step', type => {
+        const entry = make(type);
+        updateDraft(() => { steps.push(entry); selection = entry.id; });
+      },depth));
+      return list;
+    }
+    if (matchMedia('(max-width: 740px)').matches) mobile.append(outline(draft.steps,0));
+    workspace.append(mobile,shell, tools);
+    panel.append(toolbar, workspace);
+    if (smallScreen.matches) panel.append(testing);
+    viewport.setAttribute('aria-label', 'Seret node untuk memindahkan. Seret ruang kosong untuk pan. Ctrl + roda mouse untuk zoom.');
+    requestAnimationFrame(() => {
+      if (viewport.isConnected && viewport.clientWidth) bindCanvas(viewport, canvas, tools);
+    });
+  }
+
+  const lastRun = new Map();
+  const lastAuto = new Map();
+  const logs = new Map();
+  let active, chosenBot;
+  let phoneCanvas = false;
+  const smallScreen = matchMedia('(max-width: 740px)');
+  smallScreen.addEventListener('change', () => {
+    if (view === 'editor' && draft) { camera = null; zoom = 1; render(); }
+  });
+  function statusOf(macro) {
+    if (!window.BotMCMacroDemo) {
+      const runs = serverRuns.filter(run => run.macro === macro.id);
+      if (runs.some(run => run.state === 'Running')) return 'Running';
+      if (runs.some(run => run.state === 'Queued')) return 'Queued';
+      return runs[0]?.state || (macro.auto ? 'Menunggu trigger' : 'Auto off');
+    }
+    if (active?.id === macro.id) return 'Running';
+    if (logs.get(macro.id)?.at(-1) === 'Stopped') return 'Stopped';
+    return macro.auto ? 'Menunggu simulasi' : 'Auto off';
+  }
+  function matchesFilter(macro) {
+    return filter === 'All' || (filter === 'Auto off' ? !macro.auto : statusOf(macro) === filter);
+  }
+  function autoControl(macro, editing) {
+
+    const toggle = button('Auto', () => {
+      if (editing) updateDraft(() => { macro.auto = !macro.auto; });
+      else {
+        if (!window.BotMCMacroDemo) { void serverAction('save',macro.id,{macro:{...macro,auto:!macro.auto}}); return; }
+        const next = macros.map(m => m.id === macro.id ? {...m,auto:!m.auto} : m);
+        if (!write(accountKey,next)) return notify('Penyimpanan gagal.');
+        macros = next;
+        render();
+        notify(macro.name + (macro.auto ? ' · Auto off' : ' · Auto on'));
+      }
+    }, 'macro-switch');
+    toggle.setAttribute('role','switch');
+    toggle.setAttribute('aria-checked',String(!!macro.auto));
+    toggle.title = window.BotMCMacroDemo ? 'Auto simulasi lokal' : 'Jalankan saat trigger terpenuhi';
+    return toggle;
+  }
+  function testControls(assigned) {
+    const block = node('div','macro-test');
+
+    if (!assigned.some(b => b.name === chosenBot)) chosenBot = assigned[0]?.name;
+    const bot = assigned.find(b => b.name === chosenBot);
+    const running = window.BotMCMacroDemo ? active?.id === draft.id : serverRuns.some(run => run.macro === draft.id && ['Queued','Running'].includes(run.state));
+    const test = button(running ? 'Stop test run' : '▷ Test on ' + (chosenBot || '…'), () => {
+      if (!window.BotMCMacroDemo) {
+        if (!running && dirty()) return notify('Simpan perubahan sebelum Test.');
+        void serverAction(running ? 'stop' : 'test',draft.id,running ? {} : {bot:chosenBot});
+      } else if (running) active.controller.abort();
+      else simulate(false);
+    });
+    test.disabled = !running && (!bot || !['survival','fishing'].includes(bot.state) || !!active);
+    test.title = test.disabled ? 'Pilih bot online atau tunggu simulasi selesai' : window.BotMCMacroDemo ? 'Simulasi versi tersimpan' : 'Jalankan versi tersimpan pada bot';
+    block.append(test);
+    if (assigned.length > 1) {
+      const picker = select(assigned.map(b=>b.name), chosenBot, value => { chosenBot = value; redrawEditor(); });
+      picker.setAttribute('aria-label','Bot simulasi');
+      block.append(picker);
+    }
+    return block;
+  }
+  function simulationBar() {
+    const bar = node('div','macro-sim');
+    if (draft.trigger.type === 'Inventory full') {
+      bar.append(button('Simulasikan inventory penuh', () => simulate(true)));
+      if (draft.trigger.config.fireAlreadyFull !== false) bar.append(button('Sudah penuh saat mulai', () => simulate(true)));
+    }
+    const log = node('output','', (logs.get(draft.id) || []).join('  →  '));
+    log.setAttribute('aria-live','polite');
+    bar.append(log);
+    return bar;
+  }
+  async function simulate(auto) {
+    if (active) return notify('Simulasi masih berjalan.');
+    const macro = macros.find(m => m.id === draft.id);
+    if (!macro || dirty()) return notify('Simpan perubahan sebelum simulasi.');
+    if (auto && !macro.auto) return notify('Nyalakan Auto dan simpan dahulu.');
+    if (macro.steps.some(step => !['Wait','Chat'].includes(step.type)) || macro.stops.length) {
+      return notify('Simulasi ini mendukung Wait dan Chat tanpa kondisi stop.');
+    }
+    const online = targets(macro).filter(bot => bot.state !== 'off' && (auto || bot.name === chosenBot));
+    if (!online.length) return notify('Bot offline.');
+    const controller = new AbortController();
+    const log = [];
+    active = {id:macro.id, controller};
+    logs.set(macro.id,log);
+    function refreshLog() {
+      if (view === 'editor' && draft.id === macro.id) {
+        const output = panel.querySelector('.macro-sim output');
+        if (output) output.textContent = log.join('  →  ');
+      }
+    }
+    flash = '';
+    render();
+    try {
+      await Promise.all(online.map(async bot => {
+        const key = JSON.stringify([accountKey,macro.id,bot.name]);
+        const remaining = (lastAuto.get(key) || 0) + (macro.trigger.config.cooldown || 0)*1000 - Date.now();
+        if (auto && remaining > 0) {
+          log.push(bot.name + ' · cooldown ' + Math.ceil(remaining/1000) + ' dtk');
+          return;
+        }
+        if (auto) lastAuto.set(key,Date.now());
+        lastRun.set(macro.id,new Date().toLocaleTimeString('id-ID'));
+        for (const step of macro.steps) {
+          if (step.cut) { log.push('Not connected · ' + step.type); break; }
+          if (controller.signal.aborted) return;
+          log.push(bot.name + ' · ' + step.type + ' ' + describe(step));
+          refreshLog();
+          if (step.type === 'Wait') await new Promise(resolve => {
+            function finish() {
+              clearTimeout(timer);
+              controller.signal.removeEventListener('abort',finish);
+              resolve();
+            }
+            const timer = setTimeout(finish,step.config.seconds*1000);
+            controller.signal.addEventListener('abort',finish,{once:true});
+          });
+        }
+      }));
+      if (controller.signal.aborted) log.push('Stopped');
+    } finally {
+      active = null;
+      if (view === 'list' || draft?.id === macro.id) render();
+    }
+  }
+  function bindNodeMenu(control, item, steps, index) {
+    control.setAttribute('aria-haspopup', 'dialog');
+    function show(event) {
+      event.preventDefault();
+      const rect = control.getBoundingClientRect();
+      const keyboard = event.clientX === 0 && event.clientY === 0;
+      stepMenu(item, steps, index, keyboard ? rect.left : event.clientX,
+        keyboard ? rect.bottom : event.clientY);
+    }
+    control.addEventListener('click', show);
+    control.addEventListener('contextmenu', show);
+  }
+  function stepMenu(item, steps, index, x, y) {
+    panel.querySelector('.step-popup')?.remove();
+    const menu = node('div','step-popup');
+    menu.popover = 'auto';
+    menu.setAttribute('role','dialog');
+    menu.setAttribute('aria-label','Aksi ' + item.type);
+    const shortcuts = new Map();
+    function action(title, callback, symbol, shortcut) {
+      const entry = button('', () => { menu.hidePopover(); callback(); });
+      entry.append(node('span','action-symbol',symbol),node('span','',title));
+      if (shortcut) {
+        entry.append(node('kbd','',shortcut));
+        shortcuts.set(shortcut,entry);
+      }
+      menu.append(entry);
+    }
+    menu.addEventListener('keydown', event => {
+      const shortcut = event.key === 'Delete' ? 'Del' : (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd' ? 'Ctrl D' : '';
+      if (shortcuts.has(shortcut)) {
+        event.preventDefault();
+        shortcuts.get(shortcut).click();
+      }
+    });
+    action(steps ? 'Edit step' : 'Edit trigger', () => {
+      selection = item.id;
+      redrawEditor();
+    }, '✎');
+    if (steps) {
+      action('Duplicate step', () => {
+        if (count(draft.steps) + count([item]) > 100) return notify('Maksimum 100 step.');
+        const copy = structuredClone(item);
+        function renew(step) {
+          step.id = crypto.randomUUID();
+          for (const child of [...step.yes || [], ...step.no || [], ...step.body || []]) renew(child);
+        }
+        renew(copy);
+        updateDraft(() => { steps.splice(index + 1,0,copy); selection = copy.id; });
+      },'⧉','Ctrl D');
+      function connection(step, direction) {
+        action((step?.cut ? 'Restore ' : 'Remove ') + direction + ' connection', () => {
+          updateDraft(() => { if (step.cut) delete step.cut; else step.cut = true; });
+        }, direction === 'incoming' ? '↤' : '↦');
+        if (!step) {
+          menu.lastElementChild.disabled = true;
+          menu.lastElementChild.title = 'Tidak ada step berikutnya';
+        }
+      }
+      connection(item,'incoming');
+      connection(steps[index+1],'outgoing');
+      action('Delete step', () => {
+        if (count([item]) > 1 && !confirm('Hapus seluruh isi node?')) return;
+        updateDraft(() => { steps.splice(index,1); selection = null; });
+      },'×','Del');
+    }
+    panel.append(menu);
+    menu.showPopover();
+    menu.firstElementChild.focus({preventScroll:true});
+    menu.style.left = Math.min(x,innerWidth-menu.offsetWidth-8)+'px';
+    menu.style.top = Math.min(y,innerHeight-menu.offsetHeight-8)+'px';
+    menu.addEventListener('toggle', () => { if (!menu.matches(':popover-open')) menu.remove(); });
+  }
+
+  let serverRuns = [], refreshing = false, mutating = false;
+  function runText() {
+    return serverRuns.filter(run => run.macro === draft?.id).slice(0,4)
+      .map(run => [run.bot,run.mode,run.state,...run.log].join(' · ')).join(' | ');
+  }
+  async function request(body) {
+    const headers = {'x-requested-with':'dash'};
+    const opts = body ? {method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)} : {headers};
+    const response = await fetch('/api/member/macros',opts);
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || 'API macro tidak tersedia.');
+    return result;
+  }
+  async function refreshServer() {
+    if (!accountKey || panel.hidden || refreshing) return;
+    refreshing = true;
+    try {
+      const data = await request();
+      const changed = JSON.stringify(macros) !== JSON.stringify(data.macros);
+      const oldActive = serverRuns.some(run => run.macro === draft?.id && ['Queued','Running'].includes(run.state));
+      macros = data.macros;
+      serverRuns = data.runs;
+      lastRun.clear();
+      for (const run of serverRuns) if (!lastRun.has(run.macro)) lastRun.set(run.macro,new Date(run.start).toLocaleTimeString('id-ID'));
+      if (view === 'list') {
+        const table = panel.querySelector('.macro-table-wrap');
+        if (changed) render();
+        else if (table && !table.contains(document.activeElement) && !table.querySelector('details[open]')) {
+          rows(macros.filter(item => matchesFilter(item) && item.name.toLowerCase().includes(query.trim().toLowerCase())),table);
+        }
+      } else {
+        const nowActive = serverRuns.some(run => run.macro === draft?.id && ['Queued','Running'].includes(run.state));
+        const old = panel.querySelector('.macro-test');
+        if (old && nowActive !== oldActive) old.replaceWith(testControls(targets(draft)));
+        const log = panel.querySelector('[data-run-log]');
+        if (log && log.textContent !== runText()) log.textContent = runText();
+      }
+    } catch (error) {
+      if (panel.querySelector('[role="status"]')) notify(error.message);
+    } finally { refreshing = false; }
+  }
+  async function serverAction(action,id,extra) {
+    if (mutating) return;
+    mutating = true;
+    try {
+      const result = await request({action,id,...extra});
+      await refreshServer();
+      return result;
+    } catch (error) { notify(error.message); }
+    finally { mutating = false; }
+  }
+  if (!window.BotMCMacroDemo) setInterval(() => void refreshServer(),1200);
+
+  function render() {
+    panel.replaceChildren();
+    panel.dataset.screen = view;
+    if (view === 'editor') editor();
+    else listScreen();
+    panel.append(node('p', 'macro-preview', window.BotMCMacroDemo ? 'Simulasi lokal · Pesan hanya tampil di log' : 'Macro · Log eksekusi bot'));
+    if (view === 'editor') {
+      if (window.BotMCMacroDemo) panel.append(simulationBar());
+      else {
+        const log = node('output','macro-sim');
+        log.dataset.runLog = '';
+        log.setAttribute('aria-live','polite');
+        log.textContent = runText();
+        panel.append(log);
+      }
+    }
+    if (view === 'editor' && smallScreen.matches) panel.append(panel.querySelector('.macro-test'));
+    const status = node('p', 'macro-feedback', flash);
+    status.setAttribute('role', 'status');
+    panel.append(status);
+  }
+  window.BotMCMacros = { update(data) {
+    if (!data.profile?.id) return;
+    const nextKey = 'botmc:macro-preview:v1:' + data.profile.id;
+    const nextBots = data.bots.map(({ name, state }) => ({ name, state: state || 'status belum diketahui' }));
+    const changed = JSON.stringify(nextBots) !== JSON.stringify(bots);
+    bots = nextBots;
+    if (nextKey !== accountKey) {
+      accountKey = nextKey;
+      macros = read(accountKey, window.BotMCMacroDemo?.macros || []);
+      draft = null;
+      view = 'list';
+      query = '';
+      filter = 'All';
+      flash = '';
+      const previous = read(accountKey + ':draft', null);
+      if (previous?.draft) open(previous.draft, previous.baseline);
+      else if (location.hash === '#canvas' && macros.length) open(macros[0]);
+      else render();
+      if (!window.BotMCMacroDemo) void refreshServer();
+    } else if (changed && view === 'list') {
+      rows(macros.filter(item => matchesFilter(item) && item.name.toLowerCase().includes(query.trim().toLowerCase())),
+        panel.querySelector('.macro-table-wrap'));
+    } else if (changed && !panel.contains(document.activeElement)) {
+      redrawEditor();
+    }
+  } };
+})();
