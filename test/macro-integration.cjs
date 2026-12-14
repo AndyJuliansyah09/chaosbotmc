@@ -1,4 +1,5 @@
 'use strict';
+delete process.env.BOTMC_BACKEND_TOKEN;
 const assert = require('node:assert/strict');
 const {EventEmitter,once} = require('node:events');
 const {setTimeout: sleep} = require('node:timers/promises');

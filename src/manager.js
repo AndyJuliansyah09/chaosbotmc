@@ -64,7 +64,7 @@ class BotInstance {
       name: this.name, username: b?.username || this.cfg.username, state: this.state, wantRun: this.wantRun,
       mode: this.cfg.mode, modeLabel: MODES[this.cfg.mode].label,
       vd: this.viewDistance(), effVd: this.effectiveViewDistance(), maxVd: this.env.limits.maxViewDistance,
-      fishing: this.cfg.fishing, fishingOn: !!(s && s.fishingEnabled && !s.manual), watch: this.cfg.watch,
+      fishing: this.cfg.fishing, fishingOn: !!(s && s.fishingEnabled && !s.manual && !s.macroControl), watch: this.cfg.watch,
       caught: this.caught, attempts: this.attempts,
       retryIn: this.state === 'reconnecting' ? Math.max(0, Math.round((this.nextRetryAt - Date.now()) / 1000)) : 0,
       uptime: s ? Date.now() - s.startedAt : 0, lastError: this.lastError,

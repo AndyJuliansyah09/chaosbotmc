@@ -57,12 +57,15 @@ async function main() {
     }
     await trigger('join','Join',{},lab.events.rejoin);
     await trigger('timer','Timer',{seconds:1,jitter:0});
+    // Avoid setting up a current-minute trigger just as that minute ends.
+    if (Date.now()%60000 > 58000) await sleep(60050-Date.now()%60000);
     const utc = new Date();
     await trigger('schedule','Schedule',{zone:'UTC',time:utc.toISOString().slice(11,16)});
     await trigger('damaged','Damaged',{damage:2},lab.events.damage);
     await trigger('death','Death',{},lab.events.death);
     await trigger('player','Player joins',{player:'Visitor'},lab.events.player);
-    await setup('chat','Chat message',{contains:'phase hello',sender:'Visitor'},{steps:[
+    const sender = await lab.events.player();
+    await setup('chat','Chat message',{contains:'phase hello',sender:sender.toUpperCase()},{steps:[
       node('set','Set variable',{name:'said',source:'Trigger chat',valueType:'Text'}),
       node('send','Chat',{text:'Seen {{said}}'}),
     ]});

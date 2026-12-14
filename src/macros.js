@@ -4,18 +4,23 @@ const { DatabaseSync } = require('node:sqlite');
 const { mkdirSync } = require('node:fs');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { isDeepStrictEqual } = require('node:util');
 
 const inventoryChanges = ['Item appears', 'Item disappears'];
 const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges]);
 const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Player appears', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges]);
-const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity && bot.session.bot.health !== 0;
+const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
+  bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const matches = (value, filter) => String(value ?? '').toLowerCase().includes(String(filter ?? '').toLowerCase());
 const {createGuiRun,validateGui,validateWindowFilters,matchesWindow} = require('./macro-gui');
 const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
 const {createMiningRun,validateMining} = require('./macro-mining');
-const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
+const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
+  interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
+const validChat = (text,limit = 250) => typeof text === 'string' && text.trim().length > 0 &&
+  text.length <= limit && !/[\u0000-\u001f\u007f]/.test(text);
 
 function nearbyPlayer(client, entity, config) {
   const position = client.entity?.position;
@@ -26,27 +31,36 @@ function nearbyPlayer(client, entity, config) {
 function checkStateStops(job) {
   if (!job || job.controller.signal.aborted) return;
   const client = job.session.bot;
+  if (!client) return;
   for (const {type,config} of job.macro.stops) {
     if ((type === 'Inventory full' && inventoryFull(client,config)) ||
-        (type === 'Player appears' && Object.values(client.entities).some(entity => nearbyPlayer(client,entity,config)))) {
+        (type === 'Player appears' && Object.values(client.entities ?? {}).some(entity => nearbyPlayer(client,entity,config)))) {
       job.controller.abort('Kondisi stop · '+type);
       return;
     }
   }
 }
 
-function validate(macro) {
-  if (!macro || !idPattern.test(macro.id) || typeof macro.name !== 'string' || !macro.name.trim() || macro.name.length > 120 ||
+function validate(macro,{allowCut = false} = {}) {
+  if (!macro || typeof macro.id !== 'string' || !idPattern.test(macro.id) || typeof macro.name !== 'string' || !macro.name.trim() || macro.name.length > 120 ||
       !macro.assignment || !['allAccessible','explicit'].includes(macro.assignment.mode) ||
       !Array.isArray(macro.assignment.bots) || macro.assignment.bots.length > 100 ||
-      macro.assignment.bots.some(bot => typeof bot !== 'string') || !Array.isArray(macro.stops) || macro.stops.length > 30) {
+      macro.assignment.bots.some(bot => typeof bot !== 'string' || !bot.trim()) ||
+      new Set(macro.assignment.bots).size !== macro.assignment.bots.length || !Array.isArray(macro.stops) || macro.stops.length > 30) {
     throw Error('Definisi macro tidak valid.');
   }
   let total = 0;
+  let connected = true;
   const ids = new Set();
   function config(node) {
-    if (typeof node?.id !== 'string' || !idPattern.test(node.id) || ids.has(node.id) ||
+    if (typeof node?.id !== 'string' || !idPattern.test(node.id) || ids.has(node.id) || typeof node.type !== 'string' ||
         !node.config || typeof node.config !== 'object' || Array.isArray(node.config)) throw Error('Node tidak valid.');
+    if (node.cut) {
+      connected = false;
+      if (!allowCut) throw Error('Jalur terputus · sambungkan kembali '+node.type+'.');
+    }
+    if ((node.type !== 'If' && ('yes' in node || 'no' in node)) ||
+        (!['Repeat','For each','One at a time'].includes(node.type) && 'body' in node)) throw Error('Cabang node tidak valid.');
     ids.add(node.id);
     return node.config;
   }
@@ -56,7 +70,8 @@ function validate(macro) {
     if (!finite(c.cooldown ?? 0, 0, 86400)) throw Error('Cooldown tidak valid.');
     if (node.type === 'Timer' && (!finite(c.seconds,1,86400) || !finite(c.jitter ?? 0,0,86400))) throw Error('Interval Timer tidak valid.');
     if (node.type === 'Schedule') {
-      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time) || !c.zone) throw Error('Jadwal tidak valid.');
+      if (typeof c.time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time) ||
+          typeof c.zone !== 'string' || !c.zone || c.zone.length > 128) throw Error('Jadwal tidak valid.');
       new Intl.DateTimeFormat('en', {timeZone:c.zone});
     }
     if (node.type === 'Tool durability') validateMining(node.type,c);
@@ -66,7 +81,11 @@ function validate(macro) {
     if (node.type === 'Player appears' && (!finite(c.radius ?? 16,1,128) ||
         (c.player != null && (typeof c.player !== 'string' || c.player.length > 64)))) throw Error('Radius atau nama pemain tidak valid.');
     if (node.type === 'Damaged' && !finite(c.damage,0,2048)) throw Error('Batas damage tidak valid.');
-    if (node.type === 'Chat message' && (typeof c.contains !== 'string' || !c.contains.trim())) throw Error('Isi pencarian chat.');
+    if (node.type === 'Player joins' && c.player != null && (typeof c.player !== 'string' || c.player.length > 64)) {
+      throw Error('Nama pemain tidak valid.');
+    }
+    if (node.type === 'Chat message' && (!validChat(c.contains,4096) ||
+        (c.sender != null && (typeof c.sender !== 'string' || c.sender.length > 64)))) throw Error('Periksa pencarian chat dan nama pengirim.');
   }
   function steps(list, depth, locked = false) {
     if (!Array.isArray(list) || depth > 8) throw Error('Cabang tidak valid.');
@@ -75,7 +94,7 @@ function validate(macro) {
       if (++total > 100) throw Error('Maksimum 100 step.');
       switch (node.type) {
         case 'Chat':
-          if (typeof c.text !== 'string' || !c.text.trim() || c.text.length > 250 || /[\r\n]/.test(c.text)) throw Error('Pesan Chat tidak valid.');
+          if (!validChat(c.text)) throw Error('Pesan Chat tidak valid.');
           break;
         case 'Wait':
           if (!finite(c.seconds,1,1800)) throw Error('Wait harus antara 1 dan 1800 detik.');
@@ -103,8 +122,8 @@ function validate(macro) {
           steps(node.body,depth+1,locked || node.type === 'One at a time');
           break;
         case 'Set variable':
-          if (!/^[a-zA-Z_][\w]{0,63}$/.test(c.name) || !['Manual','Trigger chat'].includes(c.source) ||
-              !['Text','Number','Boolean'].includes(c.valueType)) throw Error('Sumber variabel belum didukung atau nama tidak valid.');
+          validateVariable(c);
+          if (c.source === 'Trigger chat' && macro.trigger.type !== 'Chat message') throw Error('Trigger chat memerlukan trigger Chat message.');
           break;
         default: throw Error(node.type + ' belum didukung runner Fase 1.');
       }
@@ -113,6 +132,7 @@ function validate(macro) {
   event(macro.trigger,events);
   for (const stop of macro.stops) event(stop,stopEvents);
   steps(macro.steps,0);
+  return connected;
 }
 
 function createMacros({manager, members, file = path.join('data','macros.sqlite'), interval = 250}) {
@@ -142,50 +162,109 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
   const queues = new Map();
   const running = new Map();
   const acquireTask = createTaskLocks();
-  const timers = new Map();
   const readTrigger = db.prepare('SELECT full,cooldown FROM macro_trigger_state WHERE owner=? AND macro=? AND bot=?');
   const storeFull = db.prepare('INSERT INTO macro_trigger_state(owner,macro,bot,full) VALUES(?,?,?,?) ON CONFLICT(owner,macro,bot) DO UPDATE SET full=excluded.full');
   const storeCooldown = db.prepare('INSERT INTO macro_trigger_state(owner,macro,bot,cooldown) VALUES(?,?,?,?) ON CONFLICT(owner,macro,bot) DO UPDATE SET cooldown=excluded.cooldown');
   let definitions = [];
   let closing = false;
-  function reload() { definitions = records.all().map(row => ({ ...row, macro:JSON.parse(row.body) })); }
+  function reload() {
+    definitions = records.all().map(({owner,id,version,body}) => {
+      try {
+        const macro = JSON.parse(body);
+        if (macro.id !== id) throw Error('ID macro tidak sesuai.');
+        // Older editors saved disconnected drafts. Keep them editable, but never arm them.
+        if (!validate(macro,{allowCut:true})) macro.auto = false;
+        const schedule = macro.trigger.type === 'Schedule' && new Intl.DateTimeFormat('en-CA',{
+          timeZone:macro.trigger.config.zone,year:'numeric',month:'2-digit',day:'2-digit',
+          hour:'2-digit',minute:'2-digit',hourCycle:'h23',
+        });
+        return {owner,id,version,macro,schedule};
+      } catch {
+        // One malformed row must not disable every member's runner on boot.
+        return {owner,id,version,problem:'Definisi tersimpan tidak valid. Auto dinonaktifkan.'};
+      }
+    });
+  }
   reload();
-  const keyOf = (owner, id, bot) => JSON.stringify([owner,id,bot.name]);
-  const online = (bot, session) => bot.session === session && ready(bot) && !attached.get(bot)?.dead;
+  const keyOf = (owner, id) => JSON.stringify([owner,id]);
+  function resetTrigger(owner,id) {
+    const key = keyOf(owner,id);
+    for (const entry of attached.values()) {
+      entry.full.delete(key);
+      entry.timers.delete(key);
+    }
+    db.prepare('DELETE FROM macro_trigger_state WHERE owner=? AND macro=?').run(owner,id);
+  }
+  function online(bot,session) {
+    const entry = attached.get(bot);
+    return bot.session === session && ready(bot) && entry?.session === session && !entry.dead && !entry.ended;
+  }
+  function discardQueued(bot,reason,match,state = 'Interrupted') {
+    const queue = queues.get(bot);
+    if (!queue) return;
+    const keep = queue.filter(job => {
+      if (!match(job)) return true;
+      complete(job,state,reason);
+      return false;
+    });
+    if (keep.length) queues.set(bot,keep);
+    else queues.delete(bot);
+  }
+  function interrupt(bot,reason,match = () => true) {
+    const active = running.get(bot);
+    if (active && match(active)) active.controller.abort(reason);
+    discardQueued(bot,reason,match);
+  }
   const eventMatch = (node, type, payload) => node.type === type && (
     type === 'Damaged' ? payload.loss >= node.config.damage :
-    type === 'Chat message' ? matches(payload.text,node.config.contains) && matches(payload.sender,node.config.sender) :
-    type === 'Player joins' ? matches(payload.player,node.config.player) :
+    type === 'Chat message' ? matches(payload.text,node.config.contains) && (!node.config.sender?.trim() ||
+      payload.sender.toLowerCase() === node.config.sender.trim().toLowerCase()) :
+    type === 'Player joins' ? matches(payload.player,node.config.player?.trim()) :
     type === 'Window opens' ? matchesWindow(payload.window,node.config) :
     inventoryChanges.includes(type) ? payload.item === itemName(node.config.item) && payload.amount >= (node.config.amount ?? 1) : true
   );
   function dispatch(bot, type, payload = {}) {
+    if (closing || bot.session?.manual || (type !== 'Death' && !online(bot,bot.session))) return;
     const active = running.get(bot);
     if (active?.macro.stops.some(stop => eventMatch(stop,type,payload))) active.controller.abort('Kondisi stop · ' + type);
     for (const {owner, macro} of definitions) {
-      if (!macro.auto || !assigned(owner,macro,bot) || !eventMatch(macro.trigger,type,payload)) continue;
+      if (!macro?.auto || !assigned(owner,macro,bot) || !eventMatch(macro.trigger,type,payload)) continue;
       if (type === 'Window opens' && active?.owner === owner && active.macro.id === macro.id) continue;
       enqueueAuto(owner,macro,bot,payload);
     }
   }
-  function enqueueAuto(owner, macro, bot, payload) {
+  function enqueueAuto(owner, macro, bot, payload, slot) {
+    // Reserve a schedule slot and cooldown only after the queue can accept work.
+    if (!canEnqueue(owner,macro,bot,'Auto')) return false;
     const identity = [owner,macro.id,bot.name];
     const now = Date.now();
     const seconds = macro.trigger.config.cooldown || 0;
     if (seconds && now < (readTrigger.get(...identity)?.cooldown || 0)) return;
-    // Reserve the cooldown before the queued action can send a packet.
+    if (slot && !claimSlot.run(...identity,slot).changes) return;
     if (seconds) storeCooldown.run(...identity,now+seconds*1000);
-    enqueue(owner,macro,bot,'Auto',payload);
+    return enqueue(owner,macro,bot,'Auto',payload);
   }
   function attach(bot) {
     const session = bot.session;
     const client = session.bot;
     const listeners = [];
-    const on = (name, action) => { client.on(name,action); listeners.push([name,action]); };
+    const on = (name, action) => {
+      const handler = (...args) => {
+        if (closing || attached.get(bot) !== entry || entry.ended || bot.session !== session) return;
+        action(...args);
+      };
+      client.on(name,handler);
+      listeners.push([name,handler]);
+    };
     const inventory = client.inventory?.items && observeInventory(client.inventory,(type,payload) => {
       if (online(bot,session)) dispatch(bot,type,payload);
     });
-    const entry = {session, full:new Map(), remove() {
+    session.stopMacros = () => {
+      interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
+      return running.get(bot)?.done;
+    };
+    const entry = {session, full:new Map(), timers:new Map(), remove() {
+      delete session.stopMacros;
       inventory?.close();
       for (const [name,action] of listeners) client.removeListener(name,action);
     }};
@@ -196,13 +275,19 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('death', () => {
       entry.dead = true;
-      running.get(bot)?.controller.abort('Bot mati.');
+      interrupt(bot,'Bot mati.');
       dispatch(bot,'Death');
     });
     on('spawn', () => { entry.dead = false; health = client.health; inventory?.reset(); });
-    on('end', () => running.get(bot)?.controller.abort('Bot terputus.'));
+    on('end', () => {
+      entry.ended = true;
+      interrupt(bot,'Bot terputus.');
+    });
     on('game', () => {
-      if (entry.dimension !== client.game.dimension) running.get(bot)?.controller.abort('Dimensi berubah.');
+      if (entry.dimension !== client.game.dimension) {
+        // A death in another dimension can respawn the bot back in the overworld.
+        interrupt(bot,'Dimensi berubah.',job => !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
+      }
       entry.dimension = client.game.dimension;
     });
     entry.dimension = client.game?.dimension;
@@ -217,9 +302,9 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       }
     });
     on('messagestr', (text, position, json, sender) => {
-      if (!sender || sender === client.player?.uuid || !Object.values(client.players).some(player => player.uuid === sender)) return;
-      const author = Object.values(client.players).find(player => player.uuid === sender);
-      if (manager.list.some(instance => instance.session?.bot?.username === author.username)) return;
+      if (!sender || sender === client.player?.uuid || typeof text !== 'string' || text.length > 12000) return;
+      const author = Object.values(client.players ?? {}).find(player => player?.uuid === sender);
+      if (!author?.username || manager.list.some(instance => instance.session?.bot?.username === author.username)) return;
       dispatch(bot,'Chat message',{text,sender:author.username});
     });
     attached.set(bot,entry);
@@ -231,47 +316,49 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (manager.list.includes(bot) && bot.session === entry.session && !entry.session.dead) continue;
       entry.remove();
       attached.delete(bot);
-      const active = running.get(bot);
-      if (active?.session === entry.session) active.controller.abort('Sesi berubah.');
-      const pending = [];
-      for (const job of queues.get(bot) || []) {
-        if (job.session === entry.session) complete(job,'Interrupted','Sesi berubah.');
-        else pending.push(job);
-      }
-      if (pending.length) queues.set(bot,pending);
-      else queues.delete(bot);
+      interrupt(bot,'Sesi berubah.',job => job.session === entry.session);
     }
     const now = Date.now();
+    for (const bot of queues.keys()) {
+      discardQueued(bot,'Antrean kedaluwarsa atau sesi berubah.',job =>
+        now-job.at > 120000 || bot.session !== job.session || !manager.list.includes(bot));
+    }
     for (const bot of manager.list) {
       if (!ready(bot)) continue;
       const entry = attached.get(bot) || attach(bot);
+      if (entry.ended || entry.dead) continue;
+      if (bot.session.manual) {
+        interrupt(bot,'Kontrol manual mengambil alih.');
+        continue;
+      }
+      if (running.has(bot) || queues.has(bot)) interrupt(bot,'Akses bot dicabut.',job=>!access(job.owner,bot));
       const active = running.get(bot);
-      if (active && !access(active.owner,bot)) active.controller.abort('Akses bot dicabut.');
-      if (active && bot.session.manual) active.controller.abort('Kontrol manual mengambil alih.');
       checkStateStops(active);
-      for (const {owner,macro,version} of definitions) {
-        if (!macro.auto || !assigned(owner,macro,bot)) continue;
+      for (const {owner,macro,version,schedule} of definitions) {
+        if (!macro?.auto || !assigned(owner,macro,bot)) continue;
         const {type,config:c} = macro.trigger;
-        const key = keyOf(owner,macro.id,bot);
+        const key = keyOf(owner,macro.id);
         if (type === 'Inventory full') {
           const full = inventoryFull(entry.session.bot,c);
           let prior = entry.full.get(key);
           const identity = [owner,macro.id,bot.name];
           if (prior === undefined) prior = readTrigger.get(...identity)?.full ?? null;
+          const fire = full && (prior === null ? c.fireAlreadyFull !== false : prior === 0);
+          if (fire && (queues.get(bot)?.length ?? 0) >= 10) continue;
           if (prior !== Number(full)) storeFull.run(...identity,Number(full));
           entry.full.set(key,Number(full));
-          if (full && (prior === null ? c.fireAlreadyFull !== false : prior === 0)) enqueueAuto(owner,macro,bot,{});
+          if (fire) enqueueAuto(owner,macro,bot,{});
         } else if (type === 'Timer') {
-          const timer = timers.get(key);
+          const timer = entry.timers.get(key);
           const delay = (c.seconds + Math.random() * (c.jitter || 0)) * 1000;
-          if (timer?.session !== entry.session || timer.version !== version) timers.set(key,{session:entry.session,version,at:now+delay});
+          if (timer?.version !== version) entry.timers.set(key,{version,at:now+delay});
           else if (now >= timer.at) { timer.at = now+delay; enqueueAuto(owner,macro,bot,{}); }
         } else if (type === 'Schedule') {
-          const parts = new Intl.DateTimeFormat('en-CA',{timeZone:c.zone,year:'numeric',month:'2-digit',day:'2-digit',
-            hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(now);
+          const parts = schedule.formatToParts(now);
           const date = Object.fromEntries(parts.map(({type,value})=>[type,value]));
-          if (date.hour+':'+date.minute === c.time &&
-              claimSlot.run(owner,macro.id,bot.name,[date.year,date.month,date.day,c.zone,c.time].join(':')).changes) enqueueAuto(owner,macro,bot,{});
+          if (date.hour+':'+date.minute === c.time) {
+            enqueueAuto(owner,macro,bot,{},[date.year,date.month,date.day,c.zone,c.time].join(':'));
+          }
         }
       }
       pump(bot);
@@ -281,10 +368,16 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     if (message) job.log.push(message);
     updateRun.run(state,Date.now(),JSON.stringify(job.log),job.id);
   }
-  function enqueue(owner,macro,bot,mode,payload = {}) {
+  function canEnqueue(owner,macro,bot,mode) {
     const queue = queues.get(bot) || [];
-    if ((mode !== 'Auto' && (!ready(bot) || bot.session.manual)) || !bot.session || queue.length >= 10 ||
-      (mode === 'Auto' && queue.some(job => job.owner === owner && job.macro.id === macro.id && job.mode === mode))) return false;
+    const entry = attached.get(bot);
+    return !closing && !!bot.session && !bot.session.manual && !(entry?.session === bot.session && entry.ended) &&
+      (mode === 'Auto' || ready(bot)) && queue.length < 10 &&
+      !(mode === 'Auto' && queue.some(job => job.owner === owner && job.macro.id === macro.id && job.mode === mode));
+  }
+  function enqueue(owner,macro,bot,mode,payload = {}) {
+    if (!canEnqueue(owner,macro,bot,mode)) return false;
+    const queue = queues.get(bot) || [];
     const id = Number(insertRun.run(owner,macro.id,bot.name,mode,Date.now()).lastInsertRowid);
     queue.push({id,owner,macro,bot,session:bot.session,mode,payload,log:[], at:Date.now(), controller:new AbortController()});
     queues.set(bot,queue);
@@ -292,23 +385,31 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     return id;
   }
   function pump(bot) {
-    const entry = attached.get(bot);
-    if (running.has(bot) || !ready(bot) || bot.session.manual || entry?.session !== bot.session || entry.dead) return;
+    if (closing || running.has(bot) || !online(bot,bot.session) || bot.session.manual) return;
     const queue = queues.get(bot);
     while (queue?.length) {
       const job = queue.shift();
-      const current = find.get(job.owner,job.macro.id);
-      if (job.payload.window && job.payload.window !== job.session.bot.currentWindow) {
+      const saved = definitions.find(row=>row.owner === job.owner && row.id === job.macro.id)?.macro;
+      if (job.payload.window && job.payload.window !== job.session.bot?.currentWindow) {
         complete(job,'Interrupted','Menu pemicu sudah tertutup atau diganti.');
         continue;
       }
-      if (!current || !online(bot,job.session) || !assigned(job.owner,JSON.parse(current.body),bot) ||
-          Date.now()-job.at > 120000 || (job.mode === 'Auto' && !JSON.parse(current.body).auto)) {
+      if (!saved || !online(bot,job.session) || !assigned(job.owner,saved,bot) ||
+          Date.now()-job.at > 120000 || (job.mode === 'Auto' && !saved.auto)) {
         complete(job,'Interrupted','Antrian kedaluwarsa atau akses berubah.');
         continue;
       }
+      if (job.mode === 'Auto' && job.macro.trigger.type === 'Inventory full' &&
+          !inventoryFull(job.session.bot,job.macro.trigger.config)) {
+        complete(job,'Interrupted','Inventory sudah tidak penuh.');
+        continue;
+      }
       running.set(bot,job);
-      void execute(job).finally(() => { running.delete(bot); if (closing && !running.size) db.close(); else if (!closing) pump(bot); })
+      job.done = execute(job).finally(() => {
+        running.delete(bot);
+        if (closing && !running.size) db.close();
+        else if (!closing) pump(bot);
+      })
         .catch(error => console.error('[macros]',error.message));
       break;
     }
@@ -318,7 +419,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     const {bot,session,macro,controller} = job;
     const timeout = setTimeout(() => controller.abort('Batas waktu run tercapai.'),1800000);
     const vars = new Map();
+    // Track chat-derived text across assignments and nested iteration bindings.
+    const chatVars = new Set();
     let dispatched = 0;
+    let pendingFull = job.mode === 'Auto' && macro.trigger.type === 'Inventory full';
     let gui, mining;
     const condition = config => evaluate(config,session.bot,vars);
     function stepLog(message) {
@@ -328,7 +432,21 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     }
     function check() {
       controller.signal.throwIfAborted();
-      if (!online(bot,session) || session.manual || !access(job.owner,bot)) throw Error('Bot offline atau akses berubah.');
+      if (!online(bot,session) || session.manual || !manager.list.includes(bot) || !assigned(job.owner,macro,bot)) {
+        throw Error('Bot offline atau akses berubah.');
+      }
+      checkStateStops(job);
+      controller.signal.throwIfAborted();
+    }
+    function beforeAction() {
+      check();
+      // The bag may have emptied while waiting for a lease or chat cooldown.
+      // After the first action a successful sale can itself empty the bag.
+      if (pendingFull && !inventoryFull(session.bot,macro.trigger.config)) {
+        controller.abort('Inventory sudah tidak penuh.');
+        controller.signal.throwIfAborted();
+      }
+      pendingFull = false;
     }
     async function run(list) {
       for (const node of list) {
@@ -338,6 +456,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         stepLog(node.type);
         const c = node.config;
         if (node.type === 'Wait') await sleep(c.seconds*1000,null,{signal:controller.signal});
+        if (node.type === 'Hold item' || node.type === 'Hold left click') beforeAction();
         if (node.type === 'Hold item') await mining.equip({...c,item:interpolate(c.item,vars)});
         if (node.type === 'Hold left click') mining.start({...c,target:interpolate(c.target,vars)});
         if (node.type === 'Release left click') await mining.release();
@@ -345,22 +464,25 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         if (node.type === 'Use GUI') await gui.use(c);
         if (node.type === 'Close GUI') await gui.close(c);
         if (node.type === 'Chat') {
-          const text = interpolate(c.text,vars);
-          if (text.length > 250 || /[\r\n]/.test(text)) throw Error('Hasil Chat tidak valid.');
+          let fromChat = false;
+          const text = interpolate(c.text,vars,name => { if (chatVars.has(name)) fromChat = true; });
+          if (!validChat(text,session.bot.supportFeature?.('lessCharsInChat') ? 100 : 250)) throw Error('Hasil Chat tidak valid.');
+          if (fromChat && text.trimStart().startsWith('/')) throw Error('Chat pemain tidak boleh digunakan dalam perintah.');
           for (let delay = bot.chatCooldownRemaining(); delay > 0; delay = bot.chatCooldownRemaining()) {
             await sleep(delay,null,{signal:controller.signal});
             check();
           }
+          beforeAction();
           const sent = bot.sendChat(text);
           if (!sent.ok) throw Error(sent.error);
         }
         if (node.type === 'Set variable') {
-          const raw = c.source === 'Manual' && typeof c.value === 'string' ? interpolate(c.value,vars) :
-            c.source === 'Manual' ? c.value : job.payload.text;
-          const value = c.valueType === 'Number' ? Number(raw) : c.valueType === 'Boolean' ? String(raw).toLowerCase() === 'true' : String(raw);
-          if (raw == null || (c.valueType === 'Number' && !Number.isFinite(value)) ||
-              (c.valueType === 'Boolean' && !/^(true|false)$/i.test(raw))) throw Error('Nilai variabel tidak valid.');
-          vars.set(c.name,value);
+          let fromChat = c.source === 'Trigger chat';
+          const raw = fromChat ? job.payload.text : typeof c.value !== 'string' ? c.value :
+            interpolate(c.value,vars,name => { if (chatVars.has(name)) fromChat = true; });
+          vars.set(c.name,convertValue(raw,c.valueType));
+          if (fromChat) chatVars.add(c.name);
+          else chatVars.delete(c.name);
         }
         if (node.type === 'If') {
           const yes = condition(c);
@@ -372,16 +494,20 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           const entries = collect(session.bot,c);
           const outerValue = vars.get(c.binding);
           const hasOuter = vars.has(c.binding);
+          const outerChat = chatVars.has(c.binding);
           try {
             for (const [index,value] of entries.entries()) {
               check();
               vars.set(c.binding,value);
+              chatVars.delete(c.binding);
               stepLog('For each · '+(index+1)+' / '+entries.length+' · '+c.binding);
               if (!await run(node.body)) return false;
             }
           } finally {
             if (hasOuter) vars.set(c.binding,outerValue);
             else vars.delete(c.binding);
+            if (outerChat) chatVars.add(c.binding);
+            else chatVars.delete(c.binding);
           }
         }
         if (node.type === 'One at a time') {
@@ -405,14 +531,22 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     }
     try {
       updateRun.run('Running',null,'[]',job.id);
-      checkStateStops(job);
+      check();
       function hasSteps(list, types) {
         return list.some(step => types.includes(step.type) ||
           (step.yes && (hasSteps(step.yes,types) || hasSteps(step.no,types))) ||
           (step.body && hasSteps(step.body,types)));
       }
+      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Hold item','Hold left click'])) {
+        session.macroControl = true;
+        if (session.fisher) {
+          session.fisher.wake();
+          await session.fisher.idle();
+          check();
+        }
+      }
       if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI'])) {
-        gui = createGuiRun(session.bot,controller.signal,check,stepLog,job.payload.window);
+        gui = createGuiRun(session.bot,controller.signal,beforeAction,stepLog,job.payload.window);
       }
       if (macro.stops.some(stop => stop.type === 'Tool durability') ||
           hasSteps(macro.steps,['Hold item','Hold left click','Release left click'])) {
@@ -423,28 +557,27 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       check();
       await mining?.release(false);
       check();
-      complete(job,'Completed',connected ? null : 'Jalur terputus.');
+      complete(job,connected ? 'Completed' : 'Failed',connected ? null : 'Jalur terputus.');
     } catch (error) {
       complete(job,controller.signal.aborted ? 'Stopped' : 'Failed',
         controller.signal.aborted ? String(controller.signal.reason) : String(error.message));
     } finally {
-      gui?.dispose();
-      await mining?.dispose();
-      clearTimeout(timeout);
+      try {
+        gui?.dispose();
+        await mining?.dispose();
+      } finally {
+        session.macroControl = false;
+        clearTimeout(timeout);
+      }
     }
   }
   function stop(owner,id,botName,mode) {
+    const match = job => job.owner === owner && job.macro.id === id &&
+      (!botName || job.bot.name === botName) && (!mode || job.mode === mode);
     for (const job of running.values()) {
-      if (job.owner === owner && job.macro.id === id && (!botName || job.bot.name === botName) && (!mode || job.mode === mode)) job.controller.abort('Dihentikan dari dashboard.');
+      if (match(job)) job.controller.abort('Dihentikan dari dashboard.');
     }
-    for (const [bot, queue] of queues) {
-      const keep = queue.filter(job => {
-        if (job.owner !== owner || job.macro.id !== id || (botName && job.bot.name !== botName) || (mode && job.mode !== mode)) return true;
-        complete(job,'Stopped','Dikeluarkan dari antrian.');
-        return false;
-      });
-      if (keep.length) queues.set(bot,keep); else queues.delete(bot);
-    }
+    for (const bot of queues.keys()) discardQueued(bot,'Dikeluarkan dari antrean.',match,'Stopped');
   }
   function runTick() {
     try { tick(); } catch (error) { console.error('[macros]',error.message); }
@@ -454,7 +587,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
   return {
     list(owner) {
       return {
-        macros:definitions.filter(row => row.owner === owner).map(row => ({...row.macro,version:row.version})),
+        macros:definitions.filter(row => row.owner === owner && row.macro).map(row => ({...row.macro,version:row.version})),
+        problems:definitions.filter(row => row.owner === owner && row.problem).map(({id,problem})=>({id,problem})),
         runs:db.prepare('SELECT * FROM macro_runs WHERE owner=? ORDER BY id DESC LIMIT 100').all(owner)
           .filter(row => manager.list.some(bot => bot.name === row.bot && access(owner,bot)))
           .map(row => ({...row,log:JSON.parse(row.log)})),
@@ -462,6 +596,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     },
     mutate(owner, body) {
       if (!body || typeof body.id !== 'string' || !idPattern.test(body.id)) throw Error('ID macro tidak valid.');
+      if ('bot' in body && (typeof body.bot !== 'string' || !body.bot.trim())) throw Error('Nama bot tidak valid.');
       const current = find.get(owner,body.id);
       if (body.action === 'save') {
         if ((current?.version || 0) !== (body.macro?.version || 0)) throw Error('Versi macro berubah. Muat ulang dashboard.');
@@ -472,24 +607,41 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         if (!available.length || (macro.assignment.mode === 'explicit' && available.length !== new Set(macro.assignment.bots).size)) throw Error('Pilih bot yang dapat diakses.');
         delete macro.version;
         const version = (current?.version || 0)+1;
+        const previous = definitions.find(row=>row.owner === owner && row.id === body.id)?.macro;
         write.run(owner,body.id,version,JSON.stringify(macro));
         reload();
-        if (!macro.auto) stop(owner,body.id,null,'Auto');
+        if (current) {
+          const changed = ['steps','stops','assignment','trigger'].some(key => !isDeepStrictEqual(previous?.[key],macro[key]));
+          const oldTrigger = previous?.trigger;
+          if (oldTrigger?.type !== macro.trigger.type || (macro.trigger.type === 'Inventory full' &&
+              (oldTrigger.config.capacity !== macro.trigger.config.capacity ||
+                itemName(oldTrigger.config.item) !== itemName(macro.trigger.config.item)))) resetTrigger(owner,body.id);
+          if (changed) {
+            for (const bot of new Set([...running.keys(),...queues.keys()])) {
+              interrupt(bot,'Definisi macro berubah.',job => job.owner === owner && job.macro.id === body.id);
+            }
+          } else if (!macro.auto) stop(owner,body.id,null,'Auto');
+        }
         return {macro:{...macro,version}};
       }
       if (!current) throw Error('Macro tidak ditemukan.');
-      const macro = JSON.parse(current.body);
+      if (body.action === 'stop') {
+        if (body.mode != null && (body.mode !== 'Test' || !body.bot)) throw Error('Pilih bot untuk menghentikan Test.');
+        stop(owner,body.id,body.bot,body.mode);
+        return {ok:true};
+      }
+      if ('version' in body && current.version !== body.version) throw Error('Versi macro berubah. Muat ulang dashboard.');
       if (body.action === 'delete') {
         stop(owner,body.id);
         db.prepare('DELETE FROM macros WHERE owner=? AND id=?').run(owner,body.id);
-        db.prepare('DELETE FROM macro_trigger_state WHERE owner=? AND macro=?').run(owner,body.id);
+        db.prepare('DELETE FROM macro_slots WHERE owner=? AND macro=?').run(owner,body.id);
+        resetTrigger(owner,body.id);
         reload();
         return {ok:true};
       }
-      if (body.action === 'stop') { stop(owner,body.id,body.bot); return {ok:true}; }
       if (body.action === 'dry') {
         const candidate = body.macro;
-        validate(candidate);
+        validate(candidate,{allowCut:true});
         if (candidate.id !== body.id || !targets(owner,candidate).length) throw Error('Pilih bot yang dapat diakses.');
         const trace = [];
         function walk(steps, prefix = '') {
@@ -504,17 +656,26 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         return {trace};
       }
       if (!['test','run'].includes(body.action)) throw Error('Aksi tidak valid.');
+      const macro = JSON.parse(current.body);
+      validate(macro);
+      if (macro.id !== body.id) throw Error('ID macro tidak sesuai.');
       const available = targets(owner,macro).filter(bot => !body.bot || bot.name === body.bot);
       if (!available.length || (body.action === 'test' && (!body.bot || available.length !== 1))) throw Error('Pilih bot yang dapat diakses.');
-      const runs = available.map(bot => enqueue(owner,macro,bot,body.action === 'test' ? 'Test' : 'Manual')).filter(Boolean);
-      if (!runs.length) throw Error('Bot offline atau antrian penuh.');
-      return {runs};
+      const runs = [], skipped = [];
+      for (const bot of available) {
+        const id = enqueue(owner,macro,bot,body.action === 'test' ? 'Test' : 'Manual');
+        if (id) runs.push(id);
+        else skipped.push(bot.name);
+      }
+      if (!runs.length) throw Error('Bot offline, dalam kontrol manual, atau antrean penuh.');
+      return {runs,skipped};
     },
     close() {
+      if (closing) return;
       closing = true;
       clearInterval(timer);
       for (const entry of attached.values()) entry.remove();
-      for (const job of running.values()) job.controller.abort('Worker berhenti.');
+      for (const bot of new Set([...running.keys(),...queues.keys()])) interrupt(bot,'Worker berhenti.');
       // Database remains available for active jobs to finalize their status.
       if (!running.size) db.close();
     },

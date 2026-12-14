@@ -176,7 +176,7 @@ class Session {
       cfg: this.inst.cfg.fishingOpts,
       log: (...a) => this.log(...a),
       alive: () => !this.dead,
-      enabled: () => this.fishingEnabled && !this.manual && !this.dead,
+      enabled: () => this.fishingEnabled && !this.manual && !this.macroControl && !this.dead,
       onCast: active => { this.casting = active; },
       onCaught: () => this.inst.caught++,
     });
@@ -193,9 +193,10 @@ class Session {
   async setManual(on) {
     this.manual = on;
     if (on) {
+      const stopped = this.stopMacros?.();
       this.fisher?.wake();
       if (this.bot?.usingHeldItem) this.bot.deactivateItem();
-      await this.fisher?.idle();
+      await Promise.all([stopped,this.fisher?.idle()]);
     }
     if (this.booted && !this.dead) this.inst.setState(this.manual ? 'manual' : this.fishingEnabled ? 'fishing' : 'survival');
   }

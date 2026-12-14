@@ -3,6 +3,7 @@
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { matchesWindow,validateWindowFilters } = require('./macro-gui');
 const { heldItem,remainingDurability,validateMining } = require('./macro-mining');
+const worldChecks = require('./macro-world-checks');
 
 const collections = ['Input lines','Inventory items','Nearby players','Nearby entities','Blocks in range'];
 const operators = ['=','!=','≠','>','>=','≥','<','<=','≤'];
@@ -13,9 +14,33 @@ const itemId = /^(?:minecraft:)?[a-z0-9_]+$/i;
 const windowChecks = new Set(['Window is open','Window slot holds item','Window slot is empty']);
 const slotChecks = new Set(['Slot holds item','Slot is empty','Window slot holds item','Window slot is empty']);
 const itemChecks = new Set(['Has an item','Item is gone','Slot holds item','Window slot holds item']);
+const maxValueLength = 12000;
+const scalar = value => typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
+
+function convertValue(raw,type) {
+  if (!scalar(raw) || String(raw).length > maxValueLength) throw Error('Nilai variabel tidak valid atau terlalu panjang.');
+  if (type === 'Text') return String(raw);
+  if (type === 'Boolean' && /^(true|false)$/i.test(raw)) return String(raw).toLowerCase() === 'true';
+  if (type === 'Number' && typeof raw !== 'boolean' && String(raw).trim() && Number.isFinite(Number(raw))) return Number(raw);
+  throw Error('Nilai variabel bukan '+type+' yang valid.');
+}
+
+function validateVariable({name,source,valueType,value}) {
+  if (typeof name !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(name) ||
+      !['Manual','Trigger chat'].includes(source) || !['Text','Number','Boolean'].includes(valueType)) {
+    throw Error('Sumber variabel belum didukung atau nama tidak valid.');
+  }
+  if (source === 'Manual') {
+    if (typeof value === 'string' && value.includes('{{')) {
+      if (value.length > maxValueLength) throw Error('Template variabel terlalu panjang.');
+    } else convertValue(value,valueType);
+  }
+}
 
 function validateInventoryFull(config) {
   const {capacity = 'No empty slot', item} = config;
+  if (item != null && typeof item !== 'string') throw Error('Item ID tidak valid.');
+  if (config.fireAlreadyFull != null && typeof config.fireAlreadyFull !== 'boolean') throw Error('Pilihan inventory penuh tidak valid.');
   if (!['No empty slot','No room for item'].includes(capacity)) throw Error('Mode kapasitas inventory tidak valid.');
   if (capacity === 'No room for item' && (typeof item !== 'string' || !itemId.test(item.trim()))) {
     throw Error('Isi Item ID untuk memeriksa kapasitas inventory.');
@@ -25,16 +50,25 @@ function validateInventoryFull(config) {
 function inventoryFull(client, config) {
   const inventory = client.inventory;
   if (!inventory) return false;
-  const slots = inventory.slots.slice(inventory.inventoryStart,inventory.inventoryEnd);
-  const itemName = nameFilter(config.item);
-  return slots.length > 0 && slots.every(item => item && (config.capacity !== 'No room for item' ||
-    item.name !== itemName || item.count >= item.stackSize));
+  const {inventoryStart:start,inventoryEnd:end,slots} = inventory;
+  if (!int(start,0,slots.length) || !int(end,start+1,slots.length)) return false;
+  const name = config.capacity === 'No room for item' ? nameFilter(config.item) : null;
+  for (let slot=start;slot<end;slot++) {
+    const item = slots[slot];
+    if (!item || (name && item.name === name && !(item.count >= item.stackSize))) return false;
+  }
+  return true;
 }
 
 function validateCheck(config) {
   const {check,hp,variable,operator,item,slot} = config;
   if (check === 'Inventory full') return validateInventoryFull(config);
   if (check === 'Tool is worn') return validateMining('Tool durability',config);
+  const worldCheck = worldChecks.get(check);
+  if (worldCheck) {
+    if (!worldCheck.valid(config)) throw Error(check+' · periksa konfigurasi kondisi.');
+    return;
+  }
   if (windowChecks.has(check)) validateWindowFilters(config);
   if (slotChecks.has(check) && !int(slot,0,127)) throw Error(check+' · indeks slot harus antara 0 dan 127.');
   if (itemChecks.has(check)) {
@@ -44,7 +78,8 @@ function validateCheck(config) {
   }
   if (windowChecks.has(check) || slotChecks.has(check) || itemChecks.has(check)) return;
   if (!(check === 'Health is low' && Number.isFinite(hp) && hp >= 0 && hp <= 2048) &&
-      !(check === 'A variable' && typeof variable === 'string' && variablePath.test(variable) && operators.includes(operator))) {
+      !(check === 'A variable' && typeof variable === 'string' && variablePath.test(variable) &&
+        operators.includes(operator) && scalar(config.operand) && String(config.operand).length <= maxValueLength)) {
     throw Error(check+' · kondisi belum didukung atau konfigurasi tidak valid.');
   }
 }
@@ -82,15 +117,28 @@ function lookup(variables, reference) {
   return value[field];
 }
 
-function interpolate(value, variables) {
-  return String(value ?? '').replace(/\{\{\s*([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)?)\s*\}\}/g,
-    (_,reference) => String(lookup(variables,reference)));
+function interpolate(value, variables, onReference) {
+  const template = String(value ?? '');
+  if (template.length > maxValueLength) throw Error('Template variabel terlalu panjang.');
+  let size = 0;
+  const result = template.replace(/\{\{\s*([a-zA-Z_]\w{0,63}(?:\.[a-zA-Z_]\w{0,63})?)\s*\}\}/g,
+    (_,reference) => {
+      const replacement = String(lookup(variables,reference));
+      size += replacement.length;
+      if (size > maxValueLength) throw Error('Hasil variabel terlalu panjang.');
+      onReference?.(reference.split('.')[0]);
+      return replacement;
+    });
+  if (result.length > maxValueLength) throw Error('Hasil variabel terlalu panjang.');
+  return result;
 }
 
 function evaluate(config, client, variables) {
   const {check,slot} = config;
   if (check === 'Health is low') return client.health <= config.hp;
   if (check === 'Inventory full') return inventoryFull(client,config);
+  const worldCheck = worldChecks.get(check);
+  if (worldCheck) return worldCheck.test(config,client);
   if (check === 'Tool is worn') {
     const remaining = remainingDurability(client,heldItem(client,config.hand),config.item);
     return remaining !== null && remaining <= config.remaining;
@@ -113,10 +161,14 @@ function evaluate(config, client, variables) {
   }
   const a = lookup(variables,config.variable);
   const b = interpolate(config.operand,variables);
-  const equal = String(a) === b;
-  const left = Number(a);
-  const right = Number(b);
-  return ({'=':equal,'!=':!equal,'≠':!equal,'>':left>right,'>=':left>=right,'≥':left>=right,
+  if (['=','!=','≠'].includes(config.operator)) {
+    const equal = typeof a === 'number' ? a === convertValue(b,'Number') :
+      typeof a === 'boolean' ? a === convertValue(b,'Boolean') : String(a) === b;
+    return config.operator === '=' ? equal : !equal;
+  }
+  const left = convertValue(a,'Number');
+  const right = convertValue(b,'Number');
+  return ({'>':left>right,'>=':left>=right,'≥':left>=right,
     '<':left<right,'<=':left<=right,'≤':left<=right})[config.operator];
 }
 
@@ -197,4 +249,5 @@ function createTaskLocks() {
   };
 }
 
-module.exports = {validateCheck,validateInventoryFull,inventoryFull,validateLoop,interpolate,evaluate,collect,repeat,createTaskLocks};
+module.exports = {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
+  interpolate,evaluate,collect,repeat,createTaskLocks};

@@ -67,6 +67,10 @@ function createMiningRun(client, controller, check, log, stops) {
       } else {
         const remaining = remainingDurability(client,item,config.item);
         if (remaining === null) {
+          if (hold && lastTool.has(stop.id)) {
+            controller.abort('Tool durability · '+lastTool.get(stop.id)+' diganti saat menambang.');
+            return;
+          }
           lastTool.delete(stop.id);
           continue;
         }
@@ -175,7 +179,10 @@ function createMiningRun(client, controller, check, log, stops) {
           if (client.canDigBlock(block)) {
             session.block = await prepare(block,position,limit);
             if (session.block) {
+              limit.throwIfAborted();
+              check();
               await client.dig(session.block,'ignore');
+              limit.throwIfAborted();
               session.block = null;
               log('Blok ditambang · '+block.name);
             }
@@ -183,7 +190,10 @@ function createMiningRun(client, controller, check, log, stops) {
           await sleep(120,null,{signal:limit});
         }
       } catch (error) {
-        if (!limit.aborted && !signal.aborted) controller.abort(error.message.startsWith('Hold left click') ? error.message : 'Hold left click · '+error.message);
+        if (!limit.aborted && !signal.aborted) {
+          const message = String(error?.message ?? error);
+          controller.abort(message.startsWith('Hold left click') ? message : 'Hold left click · '+message);
+        }
       } finally {
         limit.removeEventListener('abort',stopDigging);
         if (timeout.aborted && !signal.aborted && hold === session) {

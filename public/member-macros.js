@@ -120,7 +120,7 @@
     Timer: [['seconds', 'Interval (detik)', 'number', 300], ['jitter', 'Jitter (detik)', 'number', 0, true]],
     Schedule: [['time', 'Jam lokal', 'time', '09:00'], ['zone', 'Zona waktu IANA', 'text', 'Asia/Jakarta']],
     Damaged: [['damage', 'HP hilang minimal', 'number', 1]],
-    'Chat message': [['contains', 'Pesan mengandung', 'text', ''], ['sender', 'Nama pengirim', 'text', '', true]],
+    'Chat message': [['contains', 'Pesan mengandung', 'text', ''], ['sender', 'Nama pengirim lengkap (opsional)', 'text', '', true]],
     'Player joins': [['player', 'Nama pemain', 'text', '', true]],
     Chat: [['text', 'Pesan atau perintah', 'text', '']],
     Wait: [['seconds', 'Durasi (detik)', 'number', 2]],
@@ -145,7 +145,8 @@
   const target = text('target', 'Target');
   const checkField = ['check', 'Kondisi', catalog.if, 'Health is low'];
   const repeatChecks = ['Health is low', 'A variable', 'Inventory full', 'Has an item', 'Item is gone',
-    'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty'];
+    'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty',
+    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range'];
 
   Object.assign(fields, {
     'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
@@ -295,7 +296,7 @@
       available.push(...(sources[config.source] || []));
     }
     if (available.some(([key]) => key === 'check') && type !== 'Wait for') available.push(...(checkFields[config.check || checkField[3]] || []));
-    if (config.capacity === 'No room for item') available.push(item);
+    if (available.includes(capacity) && config.capacity === 'No room for item') available.push(item);
     return available.filter(([key]) => key !== 'item' || config.dropMode !== 'All inventory');
   }
   function populate(entry) {
@@ -705,8 +706,11 @@
 
   function restore(from, to) {
     if (!from.length) return;
+    const version = draft.version;
     to.push(structuredClone(draft));
     draft = from.pop();
+    // Undo changes the draft, never the server revision it is based on.
+    if (version !== undefined) draft.version = version;
     autosaveDraft();
     redrawEditor();
   }
@@ -730,7 +734,7 @@
   function describe(item) {
     const c = item.config;
     switch (item.type) {
-      case 'Timer': return 'Setiap ' + (c.seconds % 60 === 0 ? c.seconds / 60 + ' menit' : c.seconds + ' detik') + (c.jitter ? ' ± ' + c.jitter + ' dtk' : '');
+      case 'Timer': return 'Setiap ' + (c.seconds % 60 === 0 ? c.seconds / 60 + ' menit' : c.seconds + ' detik') + (c.jitter ? ' + 0–' + c.jitter + ' dtk' : '');
       case 'Schedule': return 'Setiap hari ' + c.time + ' · ' + c.zone;
       case 'Chat message': return c.contains;
       case 'Chat': return c.text;
@@ -782,10 +786,10 @@
         delete copy.version;
         open(copy, '');
         autosaveDraft();
-      }), window.BotMCMacroDemo ? disabled('Run now') : button('Run now',() => serverAction('run',macro.id)),
+      }), window.BotMCMacroDemo ? disabled('Run now') : button('Run now',() => serverAction('run',macro.id,{version:macro.version})),
         window.BotMCMacroDemo ? disabled('Stop') : button('Stop',() => serverAction('stop',macro.id)), button('Delete', () => {
-        if (!confirm('Hapus “' + macro.name + '” dari browser ini?')) return;
-        if (!window.BotMCMacroDemo) { void serverAction('delete',macro.id); return; }
+        if (!confirm('Hapus “' + macro.name + '”' + (window.BotMCMacroDemo ? ' dari browser ini?' : ' dari akun dan hentikan semua run-nya?'))) return;
+        if (!window.BotMCMacroDemo) { void serverAction('delete',macro.id,{version:macro.version}); return; }
         const next = macros.filter(item => item.id !== macro.id);
         if (!write(accountKey, next)) { notify('Penyimpanan browser tidak tersedia.'); return; }
         macros = next;
@@ -853,6 +857,7 @@
     }
     if (macro.assignment.mode === 'explicit' && !targets(macro).length) errors.set('bots', 'Pilih minimal satu bot.');
     function check(item) {
+      if (item.cut) errors.set('cut','Sambungkan kembali jalur yang terputus sebelum menyimpan.');
       for (const [key, caption, type, , optional] of options(item)) {
         const value = item.config[key];
         let message;
@@ -862,11 +867,17 @@
           const lower = ['seconds', 'timeout', 'maxHold', 'count', 'limit', 'amount', 'minimum'].includes(key) ? 1 : 0;
           const numeric = Number(value);
           if (!Number.isFinite(numeric) || (!signed && numeric < lower)) message = caption + ' di luar batas.';
+          if (item.config.check === 'Time of day' && ['fromTick','toTick'].includes(key) &&
+              (!Number.isInteger(numeric) || numeric < 0 || numeric > 23999)) message = 'Isi tick bulat antara 0 dan 23999.';
+          if (key === 'radius' && item.config.check === 'Block in range' &&
+              (!Number.isInteger(numeric) || numeric < 1 || numeric > 32)) message = 'Isi radius bulat antara 1 dan 32 blok.';
+          if (key === 'radius' && item.config.check === 'Near a spot' && numeric > 128) message = 'Radius maksimum 128 blok.';
         }
-        if (key === 'value' && item.config.valueType === 'Number' && value && !Number.isFinite(Number(value))) {
+        const template = key === 'value' && String(value).includes('{{');
+        if (key === 'value' && !template && item.config.valueType === 'Number' && (!String(value).trim() || !Number.isFinite(Number(value)))) {
           message = 'Masukkan angka yang valid.';
         }
-        if (key === 'value' && item.config.valueType === 'Boolean' && !/^(true|false)$/i.test(value || '')) {
+        if (key === 'value' && !template && item.config.valueType === 'Boolean' && !/^(true|false)$/i.test(value ?? '')) {
           message = 'Gunakan true atau false.';
         }
         if (key === 'zone' && value) {
@@ -887,7 +898,7 @@
   async function save() {
     const errors = validate(draft);
     if (!targets(draft).length) return notify('Pilih minimal satu bot.');
-    if (errors.size) { redrawEditor(); notify('Periksa field dan node yang ditandai.'); return; }
+    if (errors.size) { redrawEditor(); notify(errors.get('cut') || 'Periksa field dan node yang ditandai.'); return; }
     const existing = macros.some(item => item.id === draft.id);
     if (!window.BotMCMacroDemo) {
       const editing = draft;
@@ -1018,7 +1029,7 @@
     actions.append(node('summary', '', '⋯'),
       window.BotMCMacroDemo ? disabled('Run now') : button('Run now',() => {
         if (dirty()) return notify('Simpan perubahan sebelum Run now.');
-        void serverAction('run',draft.id);
+        void serverAction('run',draft.id,{version:draft.version});
       }),
       window.BotMCMacroDemo ? disabled('Stop') : button('Stop',() => serverAction('stop',draft.id)),
       window.BotMCMacroDemo ? disabled('Dry run') : button('Dry run', async () => {
@@ -1318,16 +1329,20 @@
     toggle.title = window.BotMCMacroDemo ? 'Auto simulasi lokal' : 'Jalankan saat trigger terpenuhi';
     return toggle;
   }
+  function testingChosenBot() {
+    return serverRuns.some(run => run.macro === draft?.id && run.bot === chosenBot &&
+      run.mode === 'Test' && ['Queued','Running'].includes(run.state));
+  }
   function testControls(assigned) {
     const block = node('div','macro-test');
 
     if (!assigned.some(b => b.name === chosenBot)) chosenBot = assigned[0]?.name;
     const bot = assigned.find(b => b.name === chosenBot);
-    const running = window.BotMCMacroDemo ? active?.id === draft.id : serverRuns.some(run => run.macro === draft.id && ['Queued','Running'].includes(run.state));
+    const running = window.BotMCMacroDemo ? active?.id === draft.id : testingChosenBot();
     const test = button(running ? 'Stop test run' : '▷ Test on ' + (chosenBot || '…'), () => {
       if (!window.BotMCMacroDemo) {
         if (!running && dirty()) return notify('Simpan perubahan sebelum Test.');
-        void serverAction(running ? 'stop' : 'test',draft.id,running ? {} : {bot:chosenBot});
+        void serverAction(running ? 'stop' : 'test',draft.id,running ? {bot:chosenBot,mode:'Test'} : {bot:chosenBot,version:draft.version});
       } else if (running) active.controller.abort();
       else simulate(false);
     });
@@ -1499,7 +1514,7 @@
     try {
       const data = await request();
       const changed = JSON.stringify(macros) !== JSON.stringify(data.macros);
-      const oldActive = serverRuns.some(run => run.macro === draft?.id && ['Queued','Running'].includes(run.state));
+      const oldActive = testingChosenBot();
       macros = data.macros;
       serverRuns = data.runs;
       lastRun.clear();
@@ -1511,12 +1526,13 @@
           rows(macros.filter(item => matchesFilter(item) && item.name.toLowerCase().includes(query.trim().toLowerCase())),table);
         }
       } else {
-        const nowActive = serverRuns.some(run => run.macro === draft?.id && ['Queued','Running'].includes(run.state));
+        const nowActive = testingChosenBot();
         const old = panel.querySelector('.macro-test');
         if (old && nowActive !== oldActive) old.replaceWith(testControls(targets(draft)));
         const log = panel.querySelector('[data-run-log]');
         if (log && log.textContent !== runText()) log.textContent = runText();
       }
+      if (data.problems?.length) notify('Macro dinonaktifkan karena data tersimpan tidak valid · ' + data.problems.map(row=>row.id).join(', '));
     } catch (error) {
       if (panel.querySelector('[role="status"]')) notify(error.message);
     } finally { refreshing = false; }
@@ -1527,6 +1543,7 @@
     try {
       const result = await request({action,id,...extra});
       await refreshServer();
+      if (result.skipped?.length) notify('Bot dilewati karena offline, kontrol manual, atau antrean penuh · ' + result.skipped.join(', '));
       return result;
     } catch (error) { notify(error.message); }
     finally { mutating = false; }

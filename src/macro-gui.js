@@ -1,6 +1,7 @@
 'use strict';
 
 const { setTimeout: sleep } = require('node:timers/promises');
+const { performance } = require('node:perf_hooks');
 const { formatMinecraftChat } = require('./minecraft-chat');
 
 const identifier = value => String(value ?? '').trim().toLowerCase().replace(/^minecraft:/,'');
@@ -13,13 +14,26 @@ function titleOf(window) {
     try { value = JSON.parse(value); } catch {}
   }
   // Version-specific chat components can arrive as NBT instead of JSON.
-  if (value?.type && 'value' in value) value = require('prismarine-nbt').simplify(value);
-  return formatMinecraftChat(value).text;
+  try {
+    if (value?.type && 'value' in value) value = require('prismarine-nbt').simplify(value);
+    return formatMinecraftChat(value).text.slice(0,4096);
+  } catch {
+    // Ignore malformed server components instead of throwing from windowOpen.
+    return '';
+  }
 }
 
 function matchesWindow(window, config) {
   return !!window && (!config.title?.trim() || normalize(titleOf(window)) === normalize(config.title)) &&
     (!config.windowType?.trim() || identifier(window.type) === identifier(config.windowType));
+}
+
+// Mineflayer 4.39 records lastDigTime with performance.now(). Also accept older
+// clients that used an epoch timestamp.
+function sinceDig(client) {
+  const stamp = client.lastDigTime;
+  if (stamp == null) return Infinity;
+  return (stamp >= performance.timeOrigin ? Date.now() : performance.now()) - stamp;
 }
 
 function validateWindowFilters(config) {
@@ -55,7 +69,7 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
   client.on('windowClose',onClose);
 
   function until(predicate, limit, events = [], start = null) {
-    const deadline = AbortSignal.any([signal,AbortSignal.timeout(limit * 1000)]);
+    const deadline = AbortSignal.any([signal,AbortSignal.timeout(Math.ceil(limit * 1000))]);
     return new Promise((resolve,reject) => {
       let settled = false;
       function finish(value,error) {
@@ -89,7 +103,10 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
   }
 
   async function waitFor(config) {
-    const window = await until(() => opened === client.currentWindow && matchesWindow(opened,config) && opened,config.timeout);
+    const window = await until(() => {
+      const candidate = config.check === 'Window is open' ? client.currentWindow : opened;
+      return candidate === client.currentWindow && matchesWindow(candidate,config) && candidate;
+    },config.timeout);
     if (!window) {
       if (config.onTimeout === 'Continue') { log('Window opens · timeout, lanjut'); return; }
       throw Error('Timeout menunggu window' + (config.title ? ' · '+config.title : '.'));
@@ -103,12 +120,11 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
     if (window !== client.currentWindow || !matchesWindow(window,config)) throw Error('Use GUI · window hilang atau tidak cocok.');
     if (!Number.isInteger(window.inventoryStart) || config.slot >= window.inventoryStart) throw Error('Use GUI · slot berada di luar menu.');
     // Mineflayer can otherwise wait internally when a high slot follows a dig.
-    const delay = config.slot >= client.QUICK_BAR_START && client.lastDigTime != null
-      ? 550 - (Date.now() - client.lastDigTime) : 0;
+    const delay = config.slot >= client.QUICK_BAR_START ? 550 - sinceDig(client) : 0;
     if (delay > 0) await sleep(delay,null,{signal});
     check();
-    if (delay > 0 && Date.now()-client.lastDigTime < 500) throw Error('Use GUI · bot masih menggali.');
-    if (client.currentWindow !== window) throw Error('Use GUI · window berganti sebelum klik.');
+    if (delay > 0 && sinceDig(client) < 500) throw Error('Use GUI · bot masih menggali.');
+    if (client.currentWindow !== window || !matchesWindow(window,config)) throw Error('Use GUI · window berganti sebelum klik.');
     if (identifier(window.slots[config.slot]?.name) !== identifier(config.item)) throw Error('Use GUI · item pada slot '+config.slot+' tidak cocok.');
     if (window.selectedItem) throw Error('Use GUI · kursor inventory masih berisi item.');
     owned = window;
@@ -120,8 +136,10 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
     let observed;
     try {
       observed = await until(() => ack && evidence, config.timeout, [
-      ['messagestr',(message,position) => { if (expected && position === 'system' && normalize(message).includes(expected)) confirm(); }],
-      ['windowClose',closed => { if (!expected && closed === window) confirm(); }],
+        ['messagestr',(message,position,json,sender) => {
+          if (expected && !sender && position === 'system' && normalize(message).includes(expected)) confirm();
+        }],
+        ['windowClose',closed => { if (!expected && closed === window) confirm(); }],
       ], async update => {
         dispatched = true;
         await client.clickWindow(config.slot,...clicks.get(config.click));

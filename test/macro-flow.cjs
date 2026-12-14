@@ -72,6 +72,21 @@ async function main() {
     ]);
     console.log('PASS Stop cancels the current dig before handing the lock to the waiter');
 
+    const disconnectOffset = lab.mining.packets.length;
+    const disconnected = await test();
+    await until(()=>starts(disconnectOffset).includes('BotMC-Lokal'));
+    const stale = await test();
+    const successor = await test('BotMC-Rekan');
+    await until(async()=>(await api()).runs.find(run=>run.id===successor && run.log.includes('Menunggu giliran · local-quarry')));
+    await lab.events.rejoin();
+    assert.equal((await terminal(disconnected)).state,'Stopped');
+    assert.equal((await terminal(stale)).state,'Interrupted');
+    await until(()=>starts(disconnectOffset).includes('BotMC-Rekan'));
+    await api({action:'stop',id,bot:'BotMC-Rekan'});
+    assert.equal((await terminal(successor)).state,'Stopped');
+    assert.deepEqual(starts(disconnectOffset),['BotMC-Lokal','BotMC-Rekan']);
+    console.log('PASS Disconnect releases the mining lease and reconnect never replays the old queue');
+
     const logicId = 'checks';
     const node = (id,type,config,body) => ({id,type,config,...(body ? {body} : {})});
     const put = (id,name,value) => node(id,'Set variable',{name,value,source:'Manual',valueType:'Number'});

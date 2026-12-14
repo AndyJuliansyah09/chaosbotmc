@@ -1,5 +1,8 @@
 'use strict';
 
+// Always use the isolated Node session store, even from a hybrid worker shell.
+delete process.env.BOTMC_BACKEND_TOKEN;
+
 const { createServer } = require('node:http');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { EventEmitter, once } = require('node:events');
@@ -224,6 +227,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   events.fresh = () => updateTool(maxDurability);
   events.hard = () => block(client,game.blocksByName.obsidian.defaultState);
   events.stone = () => block(client,stoneState);
+  events.time = (ticks = 0) => client.write('update_time',{age:BigInt(ticks),time:BigInt(ticks)});
   events.empty = () => inventory(false);
   events.loot = (count = 3, slot = 9) => {
     const state = miners.get(client);
