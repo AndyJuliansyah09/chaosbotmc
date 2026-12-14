@@ -35,6 +35,26 @@ function isNearby(client,entity,radius) {
     client.entity?.position?.distanceTo(entity.position) <= radius;
 }
 
+function matchesEntity(entity,filter) {
+  return String(entity.id) === filter || normalize(entity.name ?? '') === filter ||
+    normalize(entity.username ?? '') === filter;
+}
+
+function closestEntity(client,name,radius) {
+  const filter = normalize(name);
+  let closest;
+  let distance = Infinity;
+  for (const entity of Object.values(client.entities ?? {})) {
+    if (!isNearby(client,entity,radius) || !matchesEntity(entity,filter)) continue;
+    const current = client.entity.position.distanceTo(entity.position);
+    if (current < distance || (current === distance && entity.id < closest.id)) {
+      closest = entity;
+      distance = current;
+    }
+  }
+  return closest;
+}
+
 function visible(client,entity) {
   if (!client.world?.raycast) return false;
   const eye = client.entity.position.offset(0,client.entity.eyeHeight ?? 1.62,0);
@@ -53,11 +73,10 @@ const entityChecks = new Map(['Entity in view','Entity is gone'].map(check=>[che
     const filter = normalize(c.entity);
     const found = Object.values(client.entities).some(entity =>
       isNearby(client,entity,c.radius) &&
-      (String(entity.id) === filter || normalize(entity.name ?? '') === filter ||
-        normalize(entity.username ?? '') === filter) &&
+      matchesEntity(entity,filter) &&
       (check !== 'Entity in view' || c.sight === 'Tracked' || visible(client,entity)));
     return check === 'Entity is gone' ? !found : found;
   },
 }]));
 
-module.exports = {appearanceTypes,departureTypes,nearbyTypes,validateNearby,matchesNearby,entityChecks};
+module.exports = {appearanceTypes,departureTypes,nearbyTypes,validateNearby,matchesNearby,entityChecks,closestEntity};

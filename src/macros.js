@@ -20,6 +20,7 @@ const matches = (value, filter) => String(value ?? '').toLowerCase().includes(St
 const {createGuiRun,validateGui,validateWindowFilters,matchesWindow} = require('./macro-gui');
 const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
 const {createMiningRun,validateMining} = require('./macro-mining');
+const {playerActions,validatePlayerAction,runPlayerAction} = require('./macro-actions');
 const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
   interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -132,6 +133,10 @@ function validate(macro,{allowCut = false} = {}) {
     for (const node of list) {
       const c = config(node);
       if (++total > 100) throw Error('Maksimum 100 step.');
+      if (playerActions.has(node.type)) {
+        validatePlayerAction(node.type,c);
+        continue;
+      }
       switch (node.type) {
         case 'Chat':
           if (!validChat(c.text)) throw Error('Pesan Chat tidak valid.');
@@ -600,6 +605,11 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         if (++dispatched > 1000) throw Error('Batas 1000 langkah per run terlampaui.');
         stepLog(node.type);
         const c = node.config;
+        if (playerActions.has(node.type)) {
+          if (mining?.isHeld()) throw Error(node.type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
+          await runPlayerAction(node.type,c,session.bot,vars,controller.signal,beforeAction,check);
+          continue;
+        }
         if (node.type === 'Wait') await sleep(c.seconds*1000,null,{signal:controller.signal});
         if (node.type === 'Hold item' || node.type === 'Hold left click') beforeAction();
         if (node.type === 'Hold item') await mining.equip({...c,item:interpolate(c.item,vars)});
@@ -682,7 +692,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           (step.yes && (hasSteps(step.yes,types) || hasSteps(step.no,types))) ||
           (step.body && hasSteps(step.body,types)));
       }
-      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Hold item','Hold left click'])) {
+      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Hold item','Hold left click',...playerActions])) {
         session.macroControl = true;
         if (session.fisher) {
           session.fisher.wake();

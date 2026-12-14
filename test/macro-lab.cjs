@@ -47,6 +47,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   const localBots = partner ? [instance,partner] : [instance];
   const manager = { list:localBots, get:name => localBots.find(bot=>bot.name === name) };
   const commands = [];
+  const actionPackets = {look:[],sneak:[]};
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
   const minePosition = new Vec3(0,64,2);
@@ -142,6 +143,15 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
     connection.write('map_chunk',{x:0,z:0,heightmaps:{type:'compound',name:'',value:{}},chunkData:chunk.dump(),
       blockEntities:[], ...chunk.dumpLight()});
     connection.on('held_item_slot',packet=>{state.selected=packet.slotId;mining.selected.push(state.selected);});
+    for (const type of ['look','position_look']) {
+      connection.on(type,({yaw,pitch})=>actionPackets.look.push({bot:actor,yaw,pitch}));
+    }
+    connection.on('entity_action',({actionId})=>{
+      const start = actionId===0 || actionId==='start_sneaking';
+      if (start || actionId===1 || actionId==='stop_sneaking') {
+        actionPackets.sneak.push({bot:actor,active:start,at:Date.now()});
+      }
+    });
     connection.on('arm_animation',()=>mining.swings.push(Date.now()));
     connection.on('block_dig',({status,location,sequence}) => {
       mining.packets.push({bot:actor,status,x:location.x,y:location.y,z:location.z});
@@ -453,7 +463,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   });
   await new Promise((resolve,reject)=>gateway.once('error',reject).listen(port,httpHost,resolve));
   const url = 'http://'+httpAuthority+':'+gateway.address().port+'/';
-  return {url,api,events,commands,shop,mining,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
+  return {url,api,events,commands,shop,mining,actionPackets,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
 }
 
 if (require.main === module) {
