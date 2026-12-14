@@ -10,7 +10,8 @@ const inputActions = new Map([
   ['Sneak once','sneak'],['Hold sneak','sneak'],['Release sneak','sneak'],
   ['Jump once','jump'],['Hold jump','jump'],['Release jump','jump'],
 ]);
-const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Right click once',...inputActions.keys()]);
+const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Right click once',
+  'Hold right click','Release right click',...inputActions.keys()]);
 const directionKeys = new Map([['Forward','forward'],['Back','back'],['Left','left'],['Right','right']]);
 const radians = Math.PI/180;
 const air = new Set(['air','cave_air','void_air']);
@@ -67,6 +68,9 @@ function validatePlayerAction(type,config) {
         throw Error('Right click once · klik blok memerlukan Main hand.');
       }
       return;
+    case 'Hold right click':
+      if (['Main hand','Off hand'].includes(config.hand) && within(config.maxHold,1,60)) return;
+      throw Error('Hold right click · pilih tangan dan batas tahan 1–60 detik.');
   }
 }
 
@@ -133,7 +137,10 @@ function createControlRun(client,controller) {
     clearTimeout(held.get(key));
     held.delete(key);
     if (key === 'jump') client.jumpQueued = false;
-    client.setControlState(key,false);
+    if (key === 'useItem') {
+      // Mineflayer can clear usingHeldItem on a slot update before releasing it on the wire.
+      client.deactivateItem();
+    } else client.setControlState(key,false);
   }
   function releaseAll() {
     let failure;
@@ -154,11 +161,12 @@ function createControlRun(client,controller) {
   signal.addEventListener('abort',onAbort,{once:true});
   client.on('windowOpen',windowOpened);
   function assertFree(key,type) {
-    if (held.has(key) || client.getControlState(key) || (key === 'jump' && client.jumpQueued)) {
+    const busy = key === 'useItem' ? client.usingHeldItem : client.getControlState(key);
+    if (held.has(key) || busy || (key === 'jump' && client.jumpQueued)) {
       throw Error(type+' · input '+key+' sudah digunakan.');
     }
   }
-  function start(key,type,maxHold) {
+  function start(key,type,maxHold,offHand = false) {
     signal.throwIfAborted();
     assertFree(key,type);
     const timer = maxHold ? setTimeout(()=>{
@@ -167,13 +175,14 @@ function createControlRun(client,controller) {
     },maxHold*1000) : null;
     held.set(key,timer);
     try {
-      client.setControlState(key,true);
+      if (key === 'useItem') client.activateItem(offHand);
+      else client.setControlState(key,true);
     } catch (error) {
       release(key);
       throw error;
     }
   }
-  return {assertFree,start,release,releaseAll,isHeld:()=>held.size>0,dispose() {
+  return {assertFree,start,release,releaseAll,isHeld:()=>held.size>0,isUsingItem:()=>held.has('useItem'),dispose() {
     signal.removeEventListener('abort',onAbort);
     client.removeListener('windowOpen',windowOpened);
     releaseAll();
@@ -257,7 +266,7 @@ function clickableBlock(client,position) {
   return {block,intersection};
 }
 
-async function rightClickOnce(config,client,signal,beforeAction,check) {
+async function rightClickOnce(config,client,controls,signal,beforeAction,check) {
   const position = clickPosition(config.target);
   if (position) {
     const original = clickableBlock(client,position).block;
@@ -292,18 +301,21 @@ async function rightClickOnce(config,client,signal,beforeAction,check) {
   }
   const offHand = config.hand === 'Off hand';
   if (offHand && client.supportFeature('doesntHaveOffHandSlot')) throw Error('Right click once · versi ini tidak mendukung Off hand.');
-  if (client.usingHeldItem) throw Error('Right click once · item sudah digunakan.');
   beforeAction();
+  controls.start('useItem','Right click once',null,offHand);
   try {
-    client.activateItem(offHand);
     await sleep(70,null,{signal});
   } finally {
-    if (client.usingHeldItem) client.deactivateItem();
+    controls.release('useItem');
   }
   check();
 }
 
 async function runPlayerAction(type,config,client,vars,controls,signal,beforeAction,check) {
+  if (type === 'Release right click') {
+    controls.release('useItem');
+    return;
+  }
   const key = inputActions.get(type);
   if (type.startsWith('Release ')) {
     controls.release(key);
@@ -311,7 +323,17 @@ async function runPlayerAction(type,config,client,vars,controls,signal,beforeAct
   }
   if (client.currentWindow) throw Error(type+' · tutup menu sebelum memakai kontrol bot.');
   if (client.targetDigBlock) throw Error(type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
-  if (type === 'Right click once') return rightClickOnce(config,client,signal,beforeAction,check);
+  if (type === 'Right click once') {
+    controls.assertFree('useItem',type);
+    return rightClickOnce(config,client,controls,signal,beforeAction,check);
+  }
+  if (type === 'Hold right click') {
+    const offHand = config.hand === 'Off hand';
+    if (offHand && client.supportFeature('doesntHaveOffHandSlot')) throw Error(type+' · versi ini tidak mendukung Off hand.');
+    beforeAction();
+    controls.start('useItem',type,config.maxHold,offHand);
+    return;
+  }
   if (type === 'Jump once') return jumpOnce(config,client,controls,signal,beforeAction,check);
   if (type === 'Move') return move(config,client,controls,signal,beforeAction,check);
   if (key === 'jump') checkJump(client,type);

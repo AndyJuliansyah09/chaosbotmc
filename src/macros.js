@@ -24,6 +24,7 @@ const {createGuiRun,validateGui,validateWindowFilters,matchesWindow} = require('
 const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
 const {createMiningRun,validateMining,heldItem,remainingDurability} = require('./macro-mining');
 const {playerActions,validatePlayerAction,createControlRun,runPlayerAction} = require('./macro-actions');
+const {inventoryActions,validateInventoryAction,runInventoryAction} = require('./macro-inventory-actions');
 const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
   interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -157,6 +158,10 @@ function validate(macro,{allowCut = false} = {}) {
       if (++total > 100) throw Error('Maksimum 100 step.');
       if (playerActions.has(node.type)) {
         validatePlayerAction(node.type,c);
+        continue;
+      }
+      if (inventoryActions.has(node.type)) {
+        validateInventoryAction(node.type,c);
         continue;
       }
       switch (node.type) {
@@ -703,12 +708,20 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           await runPlayerAction(node.type,c,session.bot,vars,controls,controller.signal,beforeAction,check);
           continue;
         }
+        if (inventoryActions.has(node.type)) {
+          if (controls?.isUsingItem() || mining?.isHeld()) throw Error(node.type+' · lepaskan klik yang sedang ditahan.');
+          await runInventoryAction(node.type,c,session.bot,controller.signal,check,beforeAction,stepLog);
+          continue;
+        }
         if (node.type === 'Wait') await sleep(c.seconds*1000,null,{signal:controller.signal});
         if (node.type === 'Write on sign') {
           if (mining?.isHeld() || session.bot.targetDigBlock) throw Error('Write on sign · lepaskan klik kiri terlebih dahulu.');
           await writeSign(session.bot,job.sign,c,job.payload.sign,controller.signal,check,beforeAction);
         }
-        if (node.type === 'Hold item' || node.type === 'Hold left click') beforeAction();
+        if (node.type === 'Hold item' || node.type === 'Hold left click') {
+          if (controls?.isUsingItem()) throw Error(node.type+' · lepaskan klik kanan terlebih dahulu.');
+          beforeAction();
+        }
         if (node.type === 'Hold item') await mining.equip({...c,item:interpolate(c.item,vars)});
         if (node.type === 'Hold left click') mining.start({...c,target:interpolate(c.target,vars)});
         if (node.type === 'Release left click') await mining.release();
@@ -764,7 +777,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         }
         if (node.type === 'One at a time') {
           if (mining?.isHeld()) throw Error('Lepaskan klik kiri sebelum menunggu giliran.');
-          if (controls?.isHeld()) throw Error('Lepaskan sneak dan jump sebelum menunggu giliran.');
+          if (controls?.isHeld()) throw Error('Lepaskan input yang ditahan sebelum menunggu giliran.');
           const task = c.task.trim();
           const key = JSON.stringify([job.owner,bot.server?.host?.toLowerCase(),bot.server?.port,task]);
           stepLog('Menunggu giliran · '+task);
@@ -793,7 +806,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           (step.yes && (hasSteps(step.yes,types) || hasSteps(step.no,types))) ||
           (step.body && hasSteps(step.body,types)));
       }
-      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Write on sign','Hold item','Hold left click',...playerActions])) {
+      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Write on sign','Hold item','Hold left click',...playerActions,...inventoryActions])) {
         session.macroControl = true;
         if (session.fisher) {
           session.fisher.wake();

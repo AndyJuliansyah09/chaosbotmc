@@ -49,6 +49,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   const commands = [];
   const actionPackets = {look:[],sneak:[],sprint:[],position:[]};
   const signs = {clicks:[],writes:[],uses:[],releases:[]};
+  const inventoryPackets = {drops:[],swaps:[]};
   const signTargets = new Map();
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
@@ -76,6 +77,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   const empty = {present:false};
   const filler = {present:true,itemId:game.itemsByName.dirt.id,itemCount:64,nbtData:undefined};
   function playerSlots(state) {
+    if (state.customInventory) return state.customInventory;
     return Array.from({length:46},(_,slot)=>{
       if (slot === 37 && state.durability > 0) return tool(state.durability);
       if (slot === (state.lootSlot ?? 9) && state.loot) return {present:true,itemId:game.itemsByName.cobblestone.id,itemCount:state.loot,nbtData:undefined};
@@ -162,6 +164,15 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     connection.on('arm_animation',()=>mining.swings.push(Date.now()));
     connection.on('block_dig',({status,location,sequence}) => {
       if (status === 5) signs.releases.push(actor);
+      if (status === 6 && state.customInventory) {
+        inventoryPackets.swaps.push({bot:actor,slot:36+state.selected});
+        if (state.ignoreSwap) return;
+        const main = 36+state.selected;
+        const slots = state.customInventory;
+        [slots[main],slots[45]] = [slots[45],slots[main]];
+        sendInventory(connection);
+        return;
+      }
       mining.packets.push({bot:actor,status,x:location.x,y:location.y,z:location.z});
       if (status === 0) shop.trace.push({bot:actor,action:'mine'});
       connection.write('acknowledge_player_digging',{sequenceId:sequence});
@@ -197,6 +208,25 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     } else connection.write('update_health',{health:20,food:20,foodSaturation:5});
     inventory(false,connection);
     connection.on('window_click', packet => {
+      if (packet.windowId===0 && packet.mode===4 && state.customInventory) {
+        const item=state.customInventory[packet.slot];
+        if (!item?.present) return;
+        const count=packet.mouseButton===1 ? item.itemCount : 1;
+        inventoryPackets.drops.push({bot:actor,slot:packet.slot,item:game.items[item.itemId].name,count});
+        if (state.ignoreDrop) {
+          sendInventory(connection);
+          return;
+        }
+        const remaining=item.itemCount-count;
+        state.customInventory[packet.slot]=remaining ? {...item,itemCount:remaining} : empty;
+        if (state.afterDrop) {
+          const action=state.afterDrop;
+          state.afterDrop=null;
+          action(state);
+        }
+        sendInventory(connection);
+        return;
+      }
       const {menu} = state;
       shop.clicks.push({id:packet.windowId,slot:packet.slot,button:packet.mouseButton,mode:packet.mode});
       if (!menu || packet.windowId !== menu.id || packet.slot !== 22 || packet.mouseButton !== 0 || packet.mode !== 0 ||
@@ -267,6 +297,15 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   events.openSign = ({x,y,z,side})=>client.write('open_sign_entity',{
     location:new Vec3(x,y,z),isFrontText:side==='Front',
   });
+  const fixtureItem = ([name,count]) => ({present:true,itemId:game.itemsByName[name].id,itemCount:count,nbtData:undefined});
+  events.stock = slots => {
+    const state=miners.get(client);
+    state.customInventory=Array.from({length:46},(_,slot)=>slots[slot]?fixtureItem(slots[slot]):empty);
+    sendInventory(client);
+  };
+  events.ignoreSwap = value=>{miners.get(client).ignoreSwap=value;};
+  events.ignoreDrop = value=>{miners.get(client).ignoreDrop=value;};
+  events.replaceAfterDrop = (slot,item)=>{miners.get(client).afterDrop=state=>{state.customInventory[slot]=fixtureItem(item);};};
   events.clickWall = present=>client.write('block_change',{
     location:new Vec3(1,65,1),type:present?stoneState:0,
   });
@@ -495,7 +534,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   });
   await new Promise((resolve,reject)=>gateway.once('error',reject).listen(port,httpHost,resolve));
   const url = 'http://'+httpAuthority+':'+gateway.address().port+'/';
-  return {url,api,events,commands,shop,mining,actionPackets,signs,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
+  return {url,api,events,commands,shop,mining,actionPackets,signs,inventoryPackets,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
 }
 
 if (require.main === module) {

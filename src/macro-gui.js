@@ -174,4 +174,4 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
   }};
 }
 
-module.exports = {createGuiRun,validateGui,validateWindowFilters,matchesWindow};
+module.exports = {createGuiRun,validateGui,validateWindowFilters,matchesWindow,sinceDig};
