@@ -4,6 +4,7 @@ const { setImmediate: nextTurn } = require('node:timers/promises');
 const { matchesWindow,validateWindowFilters } = require('./macro-gui');
 const { heldItem,remainingDurability,validateMining } = require('./macro-mining');
 const worldChecks = require('./macro-world-checks');
+const {entityChecks} = require('./macro-nearby');
 
 const collections = ['Input lines','Inventory items','Nearby players','Nearby entities','Blocks in range'];
 const operators = ['=','!=','≠','>','>=','≥','<','<=','≤'];
@@ -64,7 +65,7 @@ function validateCheck(config) {
   const {check,hp,variable,operator,item,slot} = config;
   if (check === 'Inventory full') return validateInventoryFull(config);
   if (check === 'Tool is worn') return validateMining('Tool durability',config);
-  const worldCheck = worldChecks.get(check);
+  const worldCheck = worldChecks.get(check) ?? entityChecks.get(check);
   if (worldCheck) {
     if (!worldCheck.valid(config)) throw Error(check+' · periksa konfigurasi kondisi.');
     return;
@@ -137,7 +138,7 @@ function evaluate(config, client, variables) {
   const {check,slot} = config;
   if (check === 'Health is low') return client.health <= config.hp;
   if (check === 'Inventory full') return inventoryFull(client,config);
-  const worldCheck = worldChecks.get(check);
+  const worldCheck = worldChecks.get(check) ?? entityChecks.get(check);
   if (worldCheck) return worldCheck.test(config,client);
   if (check === 'Tool is worn') {
     const remaining = remainingDurability(client,heldItem(client,config.hand),config.item);

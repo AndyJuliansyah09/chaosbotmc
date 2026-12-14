@@ -247,6 +247,17 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   events.death = () => health(0);
   events.player = join;
   let nearbyEntityId = 301;
+  events.spawnEntity = (type,x,z) => {
+    const id = nearbyEntityId++;
+    client.write('spawn_entity',{entityId:id,objectUUID:randomUUID(),type:game.entitiesByName[type].id,
+      x,y:64,z,yaw:0,pitch:0,headPitch:0,objectData:0,velocity:{x:0,y:0,z:0}});
+    return id;
+  };
+  events.moveEntity = (id,x,z) => client.write('entity_teleport',{entityId:id,x,y:64,z,yaw:0,pitch:0,onGround:true});
+  events.removeEntity = id => client.write('entity_destroy',{entityIds:[id]});
+  events.wall = present => client.write('block_change',{
+    location:new Vec3(2,65,0),type:present?stoneState:0,
+  });
   events.nearby = (x = 2) => {
     join();
     const playerId = nearbyEntityId++;

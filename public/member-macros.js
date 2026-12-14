@@ -146,7 +146,7 @@
   const checkField = ['check', 'Kondisi', catalog.if, 'Health is low'];
   const repeatChecks = ['Health is low', 'A variable', 'Inventory full', 'Has an item', 'Item is gone',
     'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty',
-    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range'];
+    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone'];
 
   Object.assign(fields, {
     'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
@@ -208,7 +208,7 @@
     'Dialog is open': dialogFields,
     'Window slot holds item': [...windowFields, slot, item, amount],
     'Window slot is empty': [...windowFields, slot],
-    'Entity in view': [text('entity', 'Entity ID atau nama', '', false), radius, choice('sight', 'Jarak pandang', 'Visible', 'Tracked')],
+    'Entity in view': [text('entity', 'Entity ID atau nama', '', false), radius, choice('sight', 'Garis pandang (Visible: tanpa penghalang)', 'Visible', 'Tracked')],
     'Entity is gone': [text('entity', 'Entity ID atau nama', '', false), radius],
     'Player is online': [text('player', 'Nama pemain', '', false)],
     'Health is low': [num('hp', 'HP maksimum', 8)],

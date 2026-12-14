@@ -7,8 +7,9 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { isDeepStrictEqual } = require('node:util');
 
 const inventoryChanges = ['Item appears', 'Item disappears'];
-const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges]);
-const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Player appears', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges]);
+const {appearanceTypes,validateAppearance,matchesAppearance} = require('./macro-nearby');
+const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...appearanceTypes]);
+const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges, ...appearanceTypes]);
 const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
   bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
@@ -22,10 +23,13 @@ const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
 const validChat = (text,limit = 250) => typeof text === 'string' && text.trim().length > 0 &&
   text.length <= limit && !/[\u0000-\u001f\u007f]/.test(text);
 
-function nearbyPlayer(client, entity, config) {
-  const position = client.entity?.position;
-  return position && entity !== client.entity && entity?.type === 'player' && entity.username && entity.position &&
-    matches(entity.username,config.player?.trim()) && position.distanceTo(entity.position) <= (config.radius ?? 16);
+function nearby(client,type,config) {
+  return Object.values(client.entities ?? {}).filter(entity=>matchesAppearance(client,entity,type,config));
+}
+
+function appearanceStillRelevant(job) {
+  const {type,config} = job.macro.trigger;
+  return nearby(job.session.bot,type,config).some(entity=>job.payload.appeared.includes(entity));
 }
 
 function checkStateStops(job) {
@@ -34,7 +38,8 @@ function checkStateStops(job) {
   if (!client) return;
   for (const {type,config} of job.macro.stops) {
     if ((type === 'Inventory full' && inventoryFull(client,config)) ||
-        (type === 'Player appears' && Object.values(client.entities ?? {}).some(entity => nearbyPlayer(client,entity,config)))) {
+        (appearanceTypes.has(type) && Object.values(client.entities ?? {}).some(entity=>
+          matchesAppearance(client,entity,type,config)))) {
       job.controller.abort('Kondisi stop · '+type);
       return;
     }
@@ -78,8 +83,7 @@ function validate(macro,{allowCut = false} = {}) {
     if (node.type === 'Inventory full') validateInventoryFull(c);
     if (inventoryChanges.includes(node.type)) validateInventoryEvent(c);
     if (node.type === 'Window opens') validateWindowFilters(c);
-    if (node.type === 'Player appears' && (!finite(c.radius ?? 16,1,128) ||
-        (c.player != null && (typeof c.player !== 'string' || c.player.length > 64)))) throw Error('Radius atau nama pemain tidak valid.');
+    if (appearanceTypes.has(node.type)) validateAppearance(node.type,c);
     if (node.type === 'Damaged' && !finite(c.damage,0,2048)) throw Error('Batas damage tidak valid.');
     if (node.type === 'Player joins' && c.player != null && (typeof c.player !== 'string' || c.player.length > 64)) {
       throw Error('Nama pemain tidak valid.');
@@ -192,6 +196,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     for (const entry of attached.values()) {
       entry.full.delete(key);
       entry.timers.delete(key);
+      entry.nearby.delete(key);
     }
     db.prepare('DELETE FROM macro_trigger_state WHERE owner=? AND macro=?').run(owner,id);
   }
@@ -244,6 +249,16 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     if (seconds) storeCooldown.run(...identity,now+seconds*1000);
     return enqueue(owner,macro,bot,'Auto',payload);
   }
+  function sampleAppearance(entry,owner,macro,bot,baseline = false) {
+    const key = keyOf(owner,macro.id);
+    const {type,config} = macro.trigger;
+    const current = nearby(entry.session.bot,type,config);
+    const previous = entry.nearby.get(key);
+    entry.nearby.set(key,new Set(current));
+    if (!previous || baseline) return;
+    const appeared = current.filter(entity=>!previous.has(entity));
+    if (appeared.length) enqueueAuto(owner,macro,bot,{appeared});
+  }
   function attach(bot) {
     const session = bot.session;
     const client = session.bot;
@@ -260,10 +275,11 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (online(bot,session)) dispatch(bot,type,payload);
     });
     session.stopMacros = () => {
+      entry.nearby.clear();
       interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
       return running.get(bot)?.done;
     };
-    const entry = {session, full:new Map(), timers:new Map(), remove() {
+    const entry = {session, full:new Map(), timers:new Map(), nearby:new Map(), remove() {
       delete session.stopMacros;
       inventory?.close();
       for (const [name,action] of listeners) client.removeListener(name,action);
@@ -275,6 +291,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('death', () => {
       entry.dead = true;
+      entry.nearby.clear();
       interrupt(bot,'Bot mati.');
       dispatch(bot,'Death');
     });
@@ -285,6 +302,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('game', () => {
       if (entry.dimension !== client.game.dimension) {
+        entry.nearby.clear();
         // A death in another dimension can respawn the bot back in the overworld.
         interrupt(bot,'Dimensi berubah.',job => !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
       }
@@ -297,8 +315,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     on('playerJoined', player => dispatch(bot,'Player joins',{player:player.username}));
     on('entitySpawn', entity => {
       const active = running.get(bot);
-      if (active?.macro.stops.some(({type,config}) => type === 'Player appears' && nearbyPlayer(client,entity,config))) {
-        active.controller.abort('Kondisi stop · Player appears');
+      const stop = active?.macro.stops.find(({type,config}) =>
+        appearanceTypes.has(type) && matchesAppearance(client,entity,type,config));
+      if (stop) {
+        active.controller.abort('Kondisi stop · '+stop.type);
       }
     });
     on('messagestr', (text, position, json, sender) => {
@@ -328,17 +348,22 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       const entry = attached.get(bot) || attach(bot);
       if (entry.ended || entry.dead) continue;
       if (bot.session.manual) {
+        entry.nearby.clear();
         interrupt(bot,'Kontrol manual mengambil alih.');
         continue;
       }
       if (running.has(bot) || queues.has(bot)) interrupt(bot,'Akses bot dicabut.',job=>!access(job.owner,bot));
       const active = running.get(bot);
       checkStateStops(active);
+      const appearanceKeys = new Set();
       for (const {owner,macro,version,schedule} of definitions) {
         if (!macro?.auto || !assigned(owner,macro,bot)) continue;
         const {type,config:c} = macro.trigger;
         const key = keyOf(owner,macro.id);
-        if (type === 'Inventory full') {
+        if (appearanceTypes.has(type)) {
+          appearanceKeys.add(key);
+          sampleAppearance(entry,owner,macro,bot);
+        } else if (type === 'Inventory full') {
           const full = inventoryFull(entry.session.bot,c);
           let prior = entry.full.get(key);
           const identity = [owner,macro.id,bot.name];
@@ -361,6 +386,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           }
         }
       }
+      for (const key of entry.nearby.keys()) if (!appearanceKeys.has(key)) entry.nearby.delete(key);
       pump(bot);
     }
   }
@@ -404,6 +430,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         complete(job,'Interrupted','Inventory sudah tidak penuh.');
         continue;
       }
+      if (job.payload.appeared && !appearanceStillRelevant(job)) {
+        complete(job,'Interrupted','Entitas pemicu sudah tidak berada dalam radius.');
+        continue;
+      }
       running.set(bot,job);
       job.done = execute(job).finally(() => {
         running.delete(bot);
@@ -423,6 +453,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     const chatVars = new Set();
     let dispatched = 0;
     let pendingFull = job.mode === 'Auto' && macro.trigger.type === 'Inventory full';
+    let pendingAppearance = !!job.payload.appeared;
     let gui, mining;
     const condition = config => evaluate(config,session.bot,vars);
     function stepLog(message) {
@@ -446,7 +477,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         controller.abort('Inventory sudah tidak penuh.');
         controller.signal.throwIfAborted();
       }
+      if (pendingAppearance && !appearanceStillRelevant(job)) {
+        controller.abort('Entitas pemicu sudah tidak berada dalam radius.');
+        controller.signal.throwIfAborted();
+      }
       pendingFull = false;
+      pendingAppearance = false;
     }
     async function run(list) {
       for (const node of list) {
@@ -610,6 +646,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         const previous = definitions.find(row=>row.owner === owner && row.id === body.id)?.macro;
         write.run(owner,body.id,version,JSON.stringify(macro));
         reload();
+        const appearanceChanged = previous?.auto !== macro.auto || !isDeepStrictEqual(previous?.trigger,macro.trigger) ||
+          !isDeepStrictEqual(previous?.assignment,macro.assignment);
         if (current) {
           const changed = ['steps','stops','assignment','trigger'].some(key => !isDeepStrictEqual(previous?.[key],macro[key]));
           const oldTrigger = previous?.trigger;
@@ -621,6 +659,14 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
               interrupt(bot,'Definisi macro berubah.',job => job.owner === owner && job.macro.id === body.id);
             }
           } else if (!macro.auto) stop(owner,body.id,null,'Auto');
+        }
+        if (appearanceChanged && appearanceTypes.has(macro.trigger.type)) {
+          for (const [bot,entry] of attached) {
+            entry.nearby.delete(keyOf(owner,macro.id));
+            if (macro.auto && online(bot,entry.session) && !entry.session.manual && assigned(owner,macro,bot)) {
+              sampleAppearance(entry,owner,macro,bot,true);
+            }
+          }
         }
         return {macro:{...macro,version}};
       }
