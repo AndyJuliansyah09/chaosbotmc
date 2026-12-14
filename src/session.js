@@ -178,7 +178,8 @@ class Session {
       cfg: this.inst.cfg.fishingOpts,
       log: (...a) => this.log(...a),
       alive: () => !this.dead,
-      enabled: () => this.fishingEnabled && !this.manual && !this.macroControl && !this.dead,
+      enabled: () => this.fishingEnabled && !this.manual && !this.macroControl && !this.macroEating && !this.dead,
+      autoEatAllowed: () => this.macroAutoEat === undefined,
       onCast: active => { this.casting = active; },
       onCaught: () => this.inst.caught++,
     });

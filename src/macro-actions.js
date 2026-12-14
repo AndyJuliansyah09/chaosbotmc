@@ -10,7 +10,7 @@ const inputActions = new Map([
   ['Sneak once','sneak'],['Hold sneak','sneak'],['Release sneak','sneak'],
   ['Jump once','jump'],['Hold jump','jump'],['Release jump','jump'],
 ]);
-const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Right click once',
+const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Walk to','Right click once',
   'Hold right click','Release right click',...inputActions.keys()]);
 const directionKeys = new Map([['Forward','forward'],['Back','back'],['Left','left'],['Right','right']]);
 const radians = Math.PI/180;
@@ -62,6 +62,11 @@ function validatePlayerAction(type,config) {
       if (directionKeys.has(config.direction) && within(config.seconds,1,30) &&
           (config.mode === 'Walk' || (config.mode === 'Sprint' && config.direction === 'Forward'))) return;
       throw Error('Move · pilih arah dan durasi 1–30 detik. Sprint memerlukan arah Forward.');
+    case 'Walk to':
+      if (coords([config.x,config.y,config.z]) && within(config.tolerance,.2,8) && within(config.timeout,1,120) &&
+          (config.world == null || (typeof config.world==='string' && config.world.length<=128 &&
+            (!config.world.trim() || dimensionId.test(config.world.trim()))))) return;
+      throw Error('Walk to · periksa tujuan, dimensi, toleransi 0,2–8 blok dan timeout 1–120 detik.');
     case 'Right click once':
       if (!['Main hand','Off hand'].includes(config.hand)) throw Error('Right click once · pilih tangan.');
       if (clickPosition(config.target) && config.hand === 'Off hand') {
@@ -247,6 +252,59 @@ async function move(config,client,controls,signal,beforeAction,check) {
   check();
 }
 
+async function walkTo(config,client,controls,signal,beforeAction,check) {
+  const target=new Vec3(config.x,config.y,config.z);
+  const origin=client.entity.position;
+  if (target.distanceTo(origin)>64) throw Error('Walk to · tujuan maksimum 64 blok.');
+  if (config.world?.trim() && dimension(config.world)!==dimension(client.game?.dimension)) {
+    throw Error('Walk to · dimensi bot tidak cocok.');
+  }
+  if (!client.physicsEnabled) throw Error('Walk to · physics bot harus aktif.');
+  if (origin.distanceTo(target)<=config.tolerance) return;
+  if (['forward','back','left','right','sprint','jump'].some(key=>client.getControlState(key))) {
+    throw Error('Walk to · input gerak sudah digunakan.');
+  }
+  const limit=AbortSignal.any([signal,AbortSignal.timeout(Math.ceil(config.timeout*1000))]);
+  let nearest=origin.distanceTo(target);
+  let lastProgress=Date.now();
+  async function steer() {
+    limit.throwIfAborted();
+    check();
+    if (!client.physicsEnabled || client.entity.isInWater || client.entity.isInLava) throw Error('Walk to · jalur tidak bisa dilalui.');
+    const pos=client.entity.position;
+    const delta=target.minus(pos);
+    const distance=delta.norm();
+    if (distance<=config.tolerance) return true;
+    const horizontal=Math.hypot(delta.x,delta.z);
+    if (horizontal<.05) throw Error('Walk to · perbedaan tinggi tidak bisa dilalui.');
+    const ahead=pos.offset(.65*delta.x/horizontal,0,.65*delta.z/horizontal);
+    const ground=client.blockAt(ahead.offset(0,-.25,0));
+    if (!ground || ground.boundingBox!=='block') throw Error('Walk to · jalur depan kosong atau chunk belum dimuat.');
+    if (distance<nearest-.04) {
+      nearest=distance;
+      lastProgress=Date.now();
+    } else if (Date.now()-lastProgress>1400) {
+      throw Error('Walk to · bot terhalang dan tidak mendekati tujuan.');
+    }
+    await client.look(Math.atan2(-delta.x,-delta.z),client.entity.pitch,true);
+    return false;
+  }
+  try {
+    beforeAction(false);
+    if (await steer()) return;
+    beforeAction();
+    controls.start('forward','Walk to');
+    for await (const _ of on(client,'physicsTick',{signal:limit})) {
+      if (await steer()) return;
+    }
+  } catch (error) {
+    if (limit.aborted && !signal.aborted) throw Error('Walk to · timeout sebelum mencapai tujuan.');
+    throw error;
+  } finally {
+    controls.release('forward');
+  }
+}
+
 function clickableBlock(client,position) {
   const block = client.blockAt(position);
   if (!block || air.has(block.name)) throw Error('Right click once · blok target kosong atau belum dimuat.');
@@ -336,6 +394,7 @@ async function runPlayerAction(type,config,client,vars,controls,signal,beforeAct
   }
   if (type === 'Jump once') return jumpOnce(config,client,controls,signal,beforeAction,check);
   if (type === 'Move') return move(config,client,controls,signal,beforeAction,check);
+  if (type === 'Walk to') return walkTo(config,client,controls,signal,beforeAction,check);
   if (key === 'jump') checkJump(client,type);
   beforeAction();
   if (!key) return aim(type,config,client,vars,signal,check);

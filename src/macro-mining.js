@@ -8,6 +8,14 @@ const handNames = new Map([['Main hand','hand'],['Off hand','off-hand']]);
 const coordinates = /^(-?\d+)\s+(-?\d+)\s+(-?\d+)$/;
 
 function validateMining(type, config, templates = true) {
+  if (type === 'Left click once') {
+    if (!Number.isFinite(config.reach) || config.reach<1 || config.reach>5) {
+      throw Error('Left click once · jangkauan 1–5 blok.');
+    }
+    if (typeof (config.target ?? '') !== 'string') throw Error('Left click once · isi koordinat X Y Z.');
+    if (config.target?.trim()) validateMining('Hold left click',{target:config.target,maxHold:30},templates);
+    return;
+  }
   if (type === 'Hold item' || type === 'Tool durability') {
     if (!handNames.has(config.hand)) throw Error(type+' · pilih tangan.');
     if (!(type === 'Tool durability' && !config.item) &&
@@ -131,23 +139,23 @@ function createMiningRun(client, controller, check, log, stops) {
     return position ? client.blockAt(position) : client.blockAtCursor(5);
   }
 
-  async function prepare(block, position, limit) {
+  async function prepare(block, position, limit,type='Hold left click') {
     if (position) {
       const eye = client.entity.position.offset(0,client.entity.eyeHeight ?? 1.62,0);
       const center = block.position.offset(.5,.5,.5);
       const direction = center.minus(eye);
       const hit = client.world.raycast(eye,direction.unit(),direction.norm()+.1);
-      if (!hit?.position.equals(position)) throw Error('Hold left click · blok terhalang atau tidak terlihat.');
+      if (!hit?.position.equals(position)) throw Error(type+' · blok terhalang atau tidak terlihat.');
       await client.lookAt(hit.intersect,true);
       limit.throwIfAborted();
     }
     checkDurability();
     check();
     limit.throwIfAborted();
-    if (client.currentWindow) throw Error('Hold left click · tutup menu sebelum menambang.');
+    if (client.currentWindow) throw Error(type+' · tutup menu sebelum menambang.');
     const current = client.blockAt(block.position);
     if (!current || current.stateId !== block.stateId) return null;
-    if (client.targetDigBlock) throw Error('Hold left click · bot sedang menambang dengan kontrol lain.');
+    if (client.targetDigBlock) throw Error(type+' · bot sedang menambang dengan kontrol lain.');
     return current;
   }
 
@@ -207,7 +215,45 @@ function createMiningRun(client, controller, check, log, stops) {
     })();
   }
 
-  return { equip, start, release, checkDurability, isHeld: () => !!hold, async dispose() {
+  async function clickOnce(config,beforeAction) {
+    validateMining('Left click once',config,false);
+    if (hold || client.targetDigBlock || client.currentWindow) throw Error('Left click once · kontrol klik kiri sedang digunakan.');
+    const text=config.target?.trim();
+    const position=text ? new Vec3(...text.split(/\s+/).map(Number)) : null;
+    const block=position ? client.blockAt(position) : client.blockAtCursor(config.reach);
+    if (!position && !block) {
+      beforeAction();
+      client.swingArm();
+      return;
+    }
+    const eye=client.entity.position.offset(0,client.entity.eyeHeight ?? 1.62,0);
+    if (!client.canDigBlock(block) || eye.distanceTo(block.position.offset(.5,.5,.5))>config.reach) {
+      throw Error('Left click once · blok tidak dapat dijangkau.');
+    }
+    const session={controller:new AbortController(),block:null};
+    hold=session;
+    const timeout=AbortSignal.timeout(30000);
+    const limit=AbortSignal.any([signal,session.controller.signal,timeout]);
+    const stopDigging=()=>{if (session.block && client.targetDigBlock===session.block) client.stopDigging();};
+    limit.addEventListener('abort',stopDigging,{once:true});
+    try {
+      beforeAction(false);
+      session.block=await prepare(block,position,limit,'Left click once');
+      if (!session.block) throw Error('Left click once · blok target berubah.');
+      limit.throwIfAborted();
+      beforeAction();
+      await client.dig(session.block,'ignore');
+      limit.throwIfAborted();
+    } catch (error) {
+      if (timeout.aborted && !signal.aborted) throw Error('Left click once · waktu menambang habis.');
+      throw error;
+    } finally {
+      limit.removeEventListener('abort',stopDigging);
+      if (hold===session) hold=undefined;
+    }
+  }
+
+  return { equip, start, clickOnce, release, checkDurability, isHeld: () => !!hold, async dispose() {
     signal.removeEventListener('abort',onAbort);
     client.removeListener('windowOpen',onWindowOpen);
     if (durability.length) {

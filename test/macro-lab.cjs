@@ -49,7 +49,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   const commands = [];
   const actionPackets = {look:[],sneak:[],sprint:[],position:[]};
   const signs = {clicks:[],writes:[],uses:[],releases:[]};
-  const inventoryPackets = {drops:[],swaps:[]};
+  const inventoryPackets = {drops:[],swaps:[],moves:[],meals:[]};
   const signTargets = new Map();
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
@@ -91,7 +91,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
       const button = {present:true,itemId:game.itemsByName[state.menu.variant === 'wrong-item' ? 'dirt' : 'emerald'].id,itemCount:1,nbtData:undefined};
       const menuSlots = Array.from({length:27},(_,slot)=>slot===22 ? button : empty);
       connection.write('window_items',{windowId:state.menu.id,stateId:++stateId,items:[...menuSlots,...items.slice(9,45)],carriedItem:empty});
-    } else connection.write('window_items',{windowId:0,stateId:++stateId,items,carriedItem:empty});
+    } else connection.write('window_items',{windowId:0,stateId:++stateId,items,carriedItem:state.cursor ?? empty});
   }
   function openShop(connection, variant) {
     if (!miners.has(connection) || connection.ended) return;
@@ -194,7 +194,20 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
         if (!connection.ended) connection.write('open_sign_entity',{location,isFrontText:target==='Front'});
       },120);
     });
-    connection.on('use_item',({hand})=>signs.uses.push(hand));
+    connection.on('use_item',({hand})=>{
+      signs.uses.push(hand);
+      const slot=36+state.selected;
+      const food=state.customInventory?.[slot];
+      if (!state.feeding || !food?.present || game.items[food.itemId]?.name!=='apple') return;
+      setTimeout(()=>{
+        if (connection.ended || !state.feeding || state.customInventory[slot]!==food) return;
+        state.customInventory[slot]=food.itemCount>1 ? {...food,itemCount:food.itemCount-1} : empty;
+        inventoryPackets.meals.push({slot});
+        connection.write('update_health',{health:20,food:20,foodSaturation:5});
+        connection.write('entity_status',{entityId:connection.id,entityStatus:9});
+        sendInventory(connection);
+      },180);
+    });
     connection.on('update_sign',({location,isFrontText,text1,text2,text3,text4})=>{
       signs.writes.push({location,isFrontText,lines:[text1,text2,text3,text4]});
     });
@@ -208,6 +221,29 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     } else connection.write('update_health',{health:20,food:20,foodSaturation:5});
     inventory(false,connection);
     connection.on('window_click', packet => {
+      if (packet.windowId===0 && [0,1].includes(packet.mode) && state.customInventory) {
+        const {slot,mode,mouseButton}=packet;
+        const slots=state.customInventory;
+        const original=slots[slot];
+        const cursor=state.cursor ?? empty;
+        inventoryPackets.moves.push({slot,mode,mouseButton});
+        if (mode===1) {
+          const candidates=slot<36 ? [36,37,38,39,40,41,42,43,44] : Array.from({length:27},(_,i)=>i+9);
+          const dest=candidates.find(index=>!slots[index].present);
+          if (dest!==undefined && original.present) {
+            slots[dest]=original;
+            slots[slot]=empty;
+          }
+        } else if (mouseButton===1 && cursor.present && !original.present) {
+          slots[slot]={...cursor,itemCount:1};
+          state.cursor=cursor.itemCount>1 ? {...cursor,itemCount:cursor.itemCount-1} : empty;
+        } else {
+          slots[slot]=cursor;
+          state.cursor=original;
+        }
+        sendInventory(connection);
+        return;
+      }
       if (packet.windowId===0 && packet.mode===4 && state.customInventory) {
         const item=state.customInventory[packet.slot];
         if (!item?.present) return;
@@ -304,6 +340,10 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     sendInventory(client);
   };
   events.ignoreSwap = value=>{miners.get(client).ignoreSwap=value;};
+  events.feeding = (food,enabled=true)=>{
+    miners.get(client).feeding=enabled;
+    client.write('update_health',{health:20,food,foodSaturation:0});
+  };
   events.ignoreDrop = value=>{miners.get(client).ignoreDrop=value;};
   events.replaceAfterDrop = (slot,item)=>{miners.get(client).afterDrop=state=>{state.customInventory[slot]=fixtureItem(item);};};
   events.clickWall = present=>client.write('block_change',{

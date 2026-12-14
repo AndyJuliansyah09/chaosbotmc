@@ -2,10 +2,7 @@
 // Auto-fish ala mod: gigitan -> reel -> lempar ulang. Cast/reel = packet use_item (bot.activateItem).
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const BAD_FOOD = new Set([
-  'pufferfish', 'spider_eye', 'poisonous_potato', 'rotten_flesh', 'chicken',
-  'chorus_fruit', 'suspicious_stew', 'golden_apple', 'enchanted_golden_apple',
-]);
+const {selectFood} = require('./macro-eat');
 
 function startFishing(bot, o) {
   const cfg = o.cfg;
@@ -49,11 +46,8 @@ function startFishing(bot, o) {
   }
 
   async function maybeEat() {
-    if (bot.food === undefined || bot.food > cfg.eatBelow) return;
-    const byName = bot.registry.foodsByName;
-    const food = bot.inventory.items()
-      .filter((i) => byName[i.name] && !BAD_FOOD.has(i.name))
-      .sort((a, b) => byName[b.name].foodPoints - byName[a.name].foodPoints)[0];
+    if (o.autoEatAllowed?.()===false || bot.food === undefined || bot.food > cfg.eatBelow) return;
+    const food = selectFood(bot);
     if (!food) return;
     log(`Makan ${food.name} (food=${bot.food})`);
     try {

@@ -27,6 +27,7 @@ const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inve
 const {createMiningRun,validateMining,heldItem,remainingDurability} = require('./macro-mining');
 const {playerActions,validatePlayerAction,createControlRun,runPlayerAction} = require('./macro-actions');
 const {inventoryActions,validateInventoryAction,runInventoryAction} = require('./macro-inventory-actions');
+const {eatActions,validateEat,selectFood,allowedFood,eat} = require('./macro-eat');
 const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
   interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -168,6 +169,10 @@ function validate(macro,{allowCut = false} = {}) {
         validateInventoryAction(node.type,c);
         continue;
       }
+      if (eatActions.has(node.type)) {
+        validateEat(node.type,c);
+        continue;
+      }
       switch (node.type) {
         case 'Chat':
           if (!validChat(c.text)) throw Error('Pesan Chat tidak valid.');
@@ -179,6 +184,7 @@ function validate(macro,{allowCut = false} = {}) {
           validateSign(c,true);
           break;
         case 'Hold item':
+        case 'Left click once':
         case 'Hold left click':
         case 'Release left click':
           validateMining(node.type,c);
@@ -358,6 +364,49 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     for (const key of entry.motionKeys) entry.samples.delete(key);
     running.get(bot)?.motionStops.clear();
   }
+  function maybeAutoEat(bot,entry,now) {
+    const {session}=entry;
+    const setting=session.macroAutoEat;
+    if (!setting) return;
+    if (!access(setting.owner,bot)) {
+      entry.meal?.controller.abort();
+      session.macroAutoEat=undefined;
+      return;
+    }
+    if (!setting.enabled || entry.meal || running.has(bot) || queues.has(bot) || now<(entry.nextMeal ?? 0)) return;
+    const client=session.bot;
+    const fisher=session.fishingEnabled ? session.fisher : null;
+    const eligible=(allowFisherUse=false)=>online(bot,session) && !session.manual && access(setting.owner,bot) &&
+      session.macroAutoEat===setting && !client.currentWindow && !client.macroDialog?.read() &&
+      !entry.sign.read() && !!client.inventory && !client.inventory.selectedItem && !client.targetDigBlock &&
+      (allowFisherUse || !client.usingHeldItem) && Number.isFinite(client.food) && client.food<=setting.food;
+    // A fisherman can be actively casting when the check runs. Pause it first,
+    // and make all inventory checks again after its current work has stopped.
+    if (!eligible(!!fisher)) return;
+    const food=selectFood(client,setting.foodItem);
+    if (!food) return;
+    const controller=new AbortController();
+    entry.meal={controller,done:undefined};
+    session.macroEating=true;
+    entry.nextMeal=now+1500;
+    entry.meal.done=(async ()=>{
+      if (fisher) {
+        fisher.wake();
+        await fisher.idle();
+        if (session.bot===client && client.usingHeldItem && !session.manual && !controller.signal.aborted) client.deactivateItem();
+      }
+      if (eligible()) {
+        const current=selectFood(client,setting.foodItem);
+        if (current) await eat(client,current,controller.signal,eligible);
+      }
+    })().catch(error=>{
+      if (!controller.signal.aborted) console.error('[macro auto eat]',error.message);
+    }).finally(()=>{
+      entry.meal=undefined;
+      session.macroEating=false;
+      if (!closing) pump(bot);
+    });
+  }
   function attach(bot) {
     const session = bot.session;
     const client = session.bot;
@@ -383,11 +432,13 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       resetMotion(bot,entry);
       pendingWorld = null;
       interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
-      return running.get(bot)?.done;
+      entry.meal?.controller.abort();
+      return Promise.all([running.get(bot)?.done,entry.meal?.done]);
     };
     const entry = {session, full:new Map(), timers:new Map(), samples:new Map(), motionKeys:new Set(),
       motion:createMotionHistory(), sign:createSignTracker(client),remove() {
       delete session.stopMacros;
+      this.meal?.controller.abort();
       inventory?.close();
       for (const [emitter,name,action] of listeners) emitter.removeListener(name,action);
     }};
@@ -408,6 +459,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       health = client.health;
     });
     on('death', () => {
+      entry.meal?.controller.abort();
       entry.dead = true;
       entry.sign.clear();
       blocks.clear();
@@ -425,6 +477,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       dispatchWorldWhenReady();
     });
     on('respawn', () => {
+      entry.meal?.controller.abort();
       entry.awaitingPosition = true;
       entry.sign.clear();
       blocks.clear();
@@ -435,6 +488,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
     });
     on('end', () => {
+      entry.meal?.controller.abort();
       entry.ended = true;
       interrupt(bot,'Bot terputus.');
     });
@@ -444,6 +498,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (!to || from === to) return;
       currentDimension = to;
       if (!from) return;
+      entry.meal?.controller.abort();
       entry.sign.clear();
       client.macroDialog?.clear();
       blocks.clear();
@@ -476,7 +531,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       on('open_sign_entity',packet=>{
         if (!online(bot,session) || session.manual) return;
         const sign = entry.sign.open(packet);
-        if (sign) dispatch(bot,'Sign opens',{sign});
+        if (sign) {
+          entry.meal?.controller.abort();
+          dispatch(bot,'Sign opens',{sign});
+        }
       },client._client);
       // The protocol's position packet can be relative. Measure the resolved delta
       // around Mineflayer's handler, excluding normal walking and spawn placement.
@@ -501,10 +559,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (!beforePosition && online(bot,session) && !session.manual) entry.motion.record(client.entity?.position);
     });
     on('windowOpen', window => {
+      entry.meal?.controller.abort();
       entry.sign.clear();
       if (window === client.currentWindow && online(bot,session)) dispatch(bot,'Window opens',{window});
     });
     on('macroDialogOpen',dialog=>{
+      entry.meal?.controller.abort();
       entry.sign.clear();
       if (!session.manual) dispatch(bot,'Dialog opens',{dialog});
       else client.macroDialog?.clear();
@@ -550,6 +610,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       const entry = attached.get(bot) || attach(bot);
       if (entry.ended || entry.dead || entry.awaitingPosition) continue;
       if (bot.session.manual) {
+        entry.meal?.controller.abort();
         entry.sign.clear();
         entry.session.bot.macroDialog?.clear();
         entry.samples.clear();
@@ -557,6 +618,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         interrupt(bot,'Kontrol manual mengambil alih.');
         continue;
       }
+      if (entry.meal && bot.session.macroAutoEat && !access(bot.session.macroAutoEat.owner,bot)) entry.meal.controller.abort();
       if (running.has(bot) || queues.has(bot)) interrupt(bot,'Akses bot dicabut.',job=>!access(job.owner,bot));
       entry.motion.record(entry.session.bot.entity.position);
       entry.sign.read();
@@ -599,6 +661,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       for (const key of entry.samples.keys()) if (!observedKeys.has(key)) entry.samples.delete(key);
       entry.motionKeys = motionKeys;
       pump(bot);
+      maybeAutoEat(bot,entry,now);
     }
   }
   function complete(job,state,message) {
@@ -622,7 +685,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     return id;
   }
   function pump(bot) {
-    if (closing || running.has(bot) || !online(bot,bot.session) || bot.session.manual) return;
+    if (closing || running.has(bot) || !online(bot,bot.session) || bot.session.manual || attached.get(bot).meal) return;
     const queue = queues.get(bot);
     while (queue?.length) {
       const job = queue.shift();
@@ -747,7 +810,17 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         }
         if (inventoryActions.has(node.type)) {
           if (controls?.isUsingItem() || mining?.isHeld()) throw Error(node.type+' · lepaskan klik yang sedang ditahan.');
-          await runInventoryAction(node.type,c,session.bot,controller.signal,check,beforeAction,stepLog);
+          await runInventoryAction(node.type,c,session.bot,controller.signal,check,beforeAction,stepLog,
+            ()=>online(bot,session) && !session.manual && manager.list.includes(bot) && assigned(job.owner,macro,bot));
+          continue;
+        }
+        if (eatActions.has(node.type)) {
+          const foodItem=itemName(c.foodItem);
+          if (node.type==='Enable auto eat' && foodItem && !allowedFood(session.bot,foodItem)) {
+            throw Error('Enable auto eat · item bukan makanan yang didukung.');
+          }
+          beforeAction();
+          session.macroAutoEat={owner:job.owner,enabled:node.type==='Enable auto eat',food:c.food,foodItem};
           continue;
         }
         if (node.type === 'Wait') await sleep(c.seconds*1000,null,{signal:controller.signal});
@@ -761,6 +834,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         }
         if (node.type === 'Hold item') await mining.equip({...c,item:interpolate(c.item,vars)});
         if (node.type === 'Hold left click') mining.start({...c,target:interpolate(c.target,vars)});
+        if (node.type === 'Left click once') {
+          if (controls?.isUsingItem()) throw Error('Left click once · lepaskan klik kanan terlebih dahulu.');
+          await mining.clickOnce({...c,target:interpolate(c.target,vars)},beforeAction);
+        }
         if (node.type === 'Release left click') await mining.release();
         if (node.type === 'Wait for') await gui.waitFor(c);
         if (node.type === 'Use GUI') await gui.use(c);
@@ -843,7 +920,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           (step.yes && (hasSteps(step.yes,types) || hasSteps(step.no,types))) ||
           (step.body && hasSteps(step.body,types)));
       }
-      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Write on sign','Hold item','Hold left click',...playerActions,...inventoryActions])) {
+      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Write on sign','Hold item','Hold left click','Left click once',...playerActions,...inventoryActions,...eatActions])) {
         session.macroControl = true;
         if (session.fisher) {
           session.fisher.wake();
@@ -855,7 +932,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         gui = createGuiRun(session.bot,controller.signal,beforeAction,stepLog,job.payload.window);
       }
       if (macro.stops.some(stop => stop.type === 'Tool durability') ||
-          hasSteps(macro.steps,['Hold item','Hold left click','Release left click'])) {
+          hasSteps(macro.steps,['Hold item','Hold left click','Release left click','Left click once'])) {
         mining = createMiningRun(session.bot,controller,check,stepLog,macro.stops);
         mining.checkDurability();
       }

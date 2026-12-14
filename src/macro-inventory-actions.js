@@ -7,10 +7,19 @@ const {Vec3} = require('vec3');
 const {itemName} = require('./macro-inventory-events');
 const {sinceDig} = require('./macro-gui');
 
-const inventoryActions = new Set(['Swap hands','Drop','Drop all']);
+const inventoryActions = new Set(['Swap hands','Drop','Drop all','Use inventory']);
 const itemId = value => typeof value === 'string' && value.length<=80 && /^(?:minecraft:)?[a-z0-9_]+$/i.test(value.trim());
 
 function validateInventoryAction(type,config) {
+  if (type === 'Use inventory') {
+    const validSlot = value=>Number.isInteger(value) && value>=0 && value<=127;
+    if (!validSlot(config.slot) || !itemId(config.item) ||
+        !['Left click','Right click','Shift click'].includes(config.click) ||
+        (config.click!=='Shift click' && (!validSlot(config.destination) || config.destination===config.slot))) {
+      throw Error('Use inventory · periksa slot sumber, Item ID, jenis klik dan slot tujuan.');
+    }
+    return;
+  }
   if (type === 'Swap hands') {
     if (config.item == null || (typeof config.item === 'string' && !config.item.trim()) || itemId(config.item)) return;
     throw Error('Swap hands · periksa Item ID tangan utama.');
@@ -33,9 +42,9 @@ function snapshot(item) {
   return structuredClone(itemData(item));
 }
 
-function assertInventory(type,client,inventory) {
+function assertInventory(type,client,inventory,allowCursor=false) {
   if (client.currentWindow || client.inventory !== inventory) throw Error(type+' · tutup menu untuk memakai inventory bot.');
-  if (inventory.selectedItem) throw Error(type+' · kursor inventory masih memegang item.');
+  if (!allowCursor && inventory.selectedItem) throw Error(type+' · kursor inventory masih memegang item.');
   if (client.targetDigBlock || client.usingHeldItem) throw Error(type+' · lepaskan klik yang sedang ditahan.');
 }
 
@@ -121,11 +130,81 @@ async function drop(type,config,client,inventory,signal,check,beforeAction,log) 
   }
 }
 
-async function runInventoryAction(type,config,client,signal,check,beforeAction,log) {
+async function useInventory(config,client,inventory,signal,check,beforeAction,log,canRestore) {
+  const {slot,destination,click}=config;
+  const inBag=index=>index>=inventory.inventoryStart && index<inventory.inventoryEnd;
+  if (!inBag(slot) || (click!=='Shift click' && !inBag(destination))) {
+    throw Error('Use inventory · slot harus berada di tas atau hotbar.');
+  }
+  const original=snapshot(inventory.slots[slot]);
+  if (!original || original.name!==itemName(config.item)) throw Error('Use inventory · item slot sumber tidak cocok.');
+  if (click!=='Shift click' && inventory.slots[destination]) throw Error('Use inventory · slot tujuan harus kosong.');
+  async function clickChecked(index,button,mode,verify) {
+    const delay=index>=client.QUICK_BAR_START ? 550-sinceDig(client) : 0;
+    if (delay>0) await sleep(delay,null,{signal});
+    check();
+    assertInventory('Use inventory',client,inventory,true);
+    if (index>=client.QUICK_BAR_START && sinceDig(client)<500) throw Error('Use inventory · bot masih menggali.');
+    if (!verify()) throw Error('Use inventory · slot atau kursor berubah.');
+    beforeAction();
+    await client.clickWindow(index,button,mode);
+    await sleep(75,null,{signal});
+    check();
+    assertInventory('Use inventory',client,inventory,true);
+  }
+  const same=(item,expected)=>isDeepStrictEqual(itemData(item),expected);
+  const sourceReady=()=>same(inventory.slots[slot],original) && !inventory.selectedItem;
+  if (click==='Shift click') {
+    await clickChecked(slot,0,1,sourceReady);
+    if (same(inventory.slots[slot],original) || inventory.selectedItem) {
+      throw Error('Use inventory · Shift click tidak memindahkan item.');
+    }
+    return;
+  }
+  const count=click==='Right click' ? 1 : original.count;
+  const moving={...original,count};
+  const remainder=count<original.count ? {...original,count:original.count-count} : null;
+  let ownedCursor;
+  try {
+    await clickChecked(slot,0,0,()=>{
+      if (!sourceReady() || inventory.slots[destination]) return false;
+      ownedCursor=original;
+      return true;
+    });
+    await clickChecked(destination,click==='Right click'?1:0,0,()=>{
+      if (inventory.slots[slot] || inventory.slots[destination] || !same(inventory.selectedItem,original)) return false;
+      ownedCursor=remainder;
+      return true;
+    });
+    if (!same(inventory.slots[destination],moving) || !same(inventory.selectedItem,remainder)) {
+      throw Error('Use inventory · hasil pindah item berbeda dari rencana.');
+    }
+    if (remainder) {
+      await clickChecked(slot,0,0,()=>!inventory.slots[slot] && same(inventory.selectedItem,remainder));
+      if (!same(inventory.slots[slot],remainder) || inventory.selectedItem) {
+        throw Error('Use inventory · sisa item belum kembali ke slot sumber.');
+      }
+    }
+  } finally {
+    if (inventory.selectedItem && ownedCursor) {
+      const safe=()=>canRestore() && client.inventory===inventory && !client.currentWindow &&
+        !client.targetDigBlock && !client.usingHeldItem && !inventory.slots[slot] &&
+        same(inventory.selectedItem,ownedCursor) && (slot<client.QUICK_BAR_START || sinceDig(client)>=500);
+      if (safe()) {
+        try { await client.clickWindow(slot,0,0); }
+        catch {}
+      }
+      if (inventory.selectedItem) log('Item masih di kursor inventory. Periksa sebelum mengulang.');
+    } else if (inventory.selectedItem) log('Item masih di kursor inventory. Periksa sebelum mengulang.');
+  }
+}
+
+async function runInventoryAction(type,config,client,signal,check,beforeAction,log,canRestore) {
   const inventory=client.inventory;
   if (!inventory) throw Error(type+' · inventory bot belum siap.');
   assertInventory(type,client,inventory);
   if (type==='Swap hands') return swapHands(config,client,inventory,signal,check,beforeAction);
+  if (type==='Use inventory') return useInventory(config,client,inventory,signal,check,beforeAction,log,canRestore);
   return drop(type,config,client,inventory,signal,check,beforeAction,log);
 }
 

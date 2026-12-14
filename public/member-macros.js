@@ -167,19 +167,19 @@
     'Item appears': [item, amount],
     'Item disappears': [item, amount],
     'Write on sign': [...signFields, ...[1, 2, 3, 4].map(n => text('line' + n, 'Baris ' + n))],
-    'Left click once': [target, num('reach', 'Jangkauan (blok)', 4)],
+    'Left click once': [text('target', 'Koordinat blok X Y Z (kosong: arah pandang)'), num('reach', 'Jangkauan (1–5 blok)', 4)],
     'Hold left click': [text('target', 'Target X Y Z atau {{variabel}} (kosong: arah pandang)'), num('maxHold', 'Maksimum tahan (detik)', 300)],
     'Right click once': [text('target', 'Koordinat blok X Y Z (kosong: pakai item)'), hand],
     'Hold right click': [hand, num('maxHold', 'Maksimum tahan (1–60 detik)', 60)],
     'Use GUI': [...windowFields, slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click'), text('result', 'Konfirmasi chat server (kosong: window ditutup)'), timeout],
-    'Use inventory': [slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click')],
+    'Use inventory': [num('slot', 'Slot sumber di tas atau hotbar', 9), item, choice('click', 'Pindahkan (Left: semua, Right: satu, Shift: otomatis)', 'Left click', 'Right click', 'Shift click')],
     'Close GUI': windowFields,
     'Hold item': [item, hand],
     'Swap hands': [text('item', 'Item yang diharapkan di tangan utama')],
     Drop: [item, num('amount', 'Jumlah yang dibuang (1–64)', 1)],
     'Drop all': [choice('dropMode', 'Tas dan hotbar. Armor dan off hand dikecualikan.', 'Matching item', 'All inventory'), item],
     Move: [choice('direction', 'Arah', 'Forward', 'Back', 'Left', 'Right'), choice('mode', 'Mode (Sprint hanya Forward)', 'Walk', 'Sprint'), num('seconds', 'Durasi (1–30 detik)', 2)],
-    'Walk to': [...pos, world, num('tolerance', 'Toleransi (blok)', 1), timeout],
+    'Walk to': [...pos, world, num('tolerance', 'Toleransi (0,2–8 blok)', 1), num('timeout', 'Timeout jalur langsung (1–120 detik)', 10)],
     Look: [num('yaw', 'Yaw Minecraft (0° ke selatan)', 0), num('pitch', 'Pitch Minecraft (positif ke bawah)', 0)],
     'Look at entity': [text('entity', 'Entity ID atau nama', '', false), radius],
     'Look at block': [...pos, world],
@@ -188,7 +188,7 @@
     'Hold sneak': [num('maxHold', 'Maksimum tahan (1–30 detik)', 30)],
     'Jump once': [num('timeout', 'Timeout menunggu lompatan (1–30 detik)', 10)],
     'Hold jump': [num('maxHold', 'Maksimum tahan (1–30 detik)', 30)],
-    'Enable auto eat': [num('food', 'Ambang food points', 14), text('foodItem', 'Item makanan')],
+    'Enable auto eat': [num('food', 'Ambang lapar (1–19 food points)', 14), text('foodItem', 'Item makanan (kosong: pilih otomatis)')],
     'Wait for': [choice('check', 'Kondisi', 'Window opens'), timeout, choice('onTimeout', 'Saat timeout', 'Fail', 'Continue')],
     If: [checkField],
     Repeat: [choice('repeatMode', 'Mode', 'Fixed count', 'While', 'Until'), num('limit', 'Batas iterasi', 100)],
@@ -282,6 +282,7 @@
     const {type, config} = entry;
     const available = [...(fields[type] || [])];
     if (type === 'Wait for') available.push(...windowFields);
+    if (type === 'Use inventory' && config.click !== 'Shift click') available.push(num('destination','Slot tujuan kosong',10));
     if (type === 'Repeat') available.push(config.repeatMode === 'Fixed count' ? num('count', 'Jumlah pengulangan', 3) : ['check', 'Kondisi', repeatChecks, 'Health is low']);
     if (type === 'For each') {
       if (config.collection === 'Input lines') available.push(['lines', 'Satu nilai per baris', 'textarea', '', false]);
