@@ -150,7 +150,7 @@
 
   Object.assign(fields, {
     'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
-    Teleported: [num('distance', 'Jarak minimum (blok)', 8), world],
+    Teleported: [num('distance', 'Perpindahan minimum dari server (blok)', 8), world],
     'Night / day': [choice('period', 'Peralihan', 'Day', 'Night')],
     'Bot stops moving': [num('epsilon', 'Toleransi (blok)', 0.05), seconds],
     'Tool durability': [hand, text('item', 'Item ID'), num('remaining', 'Durability tersisa', 10)],
@@ -734,6 +734,9 @@
   function describe(item) {
     const c = item.config;
     switch (item.type) {
+      case 'World change': return (c.from || 'Dimensi mana saja') + ' → ' + (c.to || 'dimensi mana saja');
+      case 'Teleported': return '≥ ' + c.distance + ' blok' + (c.world ? ' · ' + c.world : '');
+      case 'Night / day': return c.period === 'Night' ? 'Memasuki malam' : 'Memasuki siang';
       case 'Timer': return 'Setiap ' + (c.seconds % 60 === 0 ? c.seconds / 60 + ' menit' : c.seconds + ' detik') + (c.jitter ? ' + 0–' + c.jitter + ' dtk' : '');
       case 'Schedule': return 'Setiap hari ' + c.time + ' · ' + c.zone;
       case 'Chat message': return c.contains;
@@ -872,6 +875,9 @@
           if (key === 'radius' && item.config.check === 'Block in range' &&
               (!Number.isInteger(numeric) || numeric < 1 || numeric > 32)) message = 'Isi radius bulat antara 1 dan 32 blok.';
           if (key === 'radius' && item.config.check === 'Near a spot' && numeric > 128) message = 'Radius maksimum 128 blok.';
+          if (key === 'distance' && item.type === 'Teleported' && (numeric < 1 || numeric > 60000000)) {
+            message = 'Isi jarak antara 1 dan 60000000 blok.';
+          }
         }
         const template = key === 'value' && String(value).includes('{{');
         if (key === 'value' && !template && item.config.valueType === 'Number' && (!String(value).trim() || !Number.isFinite(Number(value)))) {

@@ -228,6 +228,23 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   events.hard = () => block(client,game.blocksByName.obsidian.defaultState);
   events.stone = () => block(client,stoneState);
   events.time = (ticks = 0) => client.write('update_time',{age:BigInt(ticks),time:BigInt(ticks)});
+  let teleportId = 1;
+  events.teleport = (x,y=64,z=.5,flags=0) => client.write('position',{
+    x,y,z,yaw:0,pitch:0,flags,teleportId:++teleportId,
+  });
+  events.changeDimension = (world,x,finish = true) => {
+    const key = 'minecraft:'+world;
+    client.write('respawn',{dimension:key,worldName:key,hashedSeed:0n,gamemode:0,
+      previousGamemode:0,isDebug:false,isFlat:false,copyMetadata:true,portalCooldown:0});
+    if (finish) {
+      events.teleport(x);
+      health(20);
+    }
+  };
+  events.finishDimension = x => {
+    health(20);
+    events.teleport(x);
+  };
   events.empty = () => inventory(false);
   events.loot = (count = 3, slot = 9) => {
     const state = miners.get(client);

@@ -8,8 +8,9 @@ const { isDeepStrictEqual } = require('node:util');
 
 const inventoryChanges = ['Item appears', 'Item disappears'];
 const {appearanceTypes,validateAppearance,matchesAppearance} = require('./macro-nearby');
-const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...appearanceTypes]);
-const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges, ...appearanceTypes]);
+const {worldEventTypes,dimension,validateWorldEvent,matchesWorldEvent} = require('./macro-world-events');
+const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...appearanceTypes, ...worldEventTypes]);
+const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges, ...appearanceTypes, ...worldEventTypes]);
 const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
   bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
@@ -84,6 +85,7 @@ function validate(macro,{allowCut = false} = {}) {
     if (inventoryChanges.includes(node.type)) validateInventoryEvent(c);
     if (node.type === 'Window opens') validateWindowFilters(c);
     if (appearanceTypes.has(node.type)) validateAppearance(node.type,c);
+    if (worldEventTypes.includes(node.type)) validateWorldEvent(node.type,c);
     if (node.type === 'Damaged' && !finite(c.damage,0,2048)) throw Error('Batas damage tidak valid.');
     if (node.type === 'Player joins' && c.player != null && (typeof c.player !== 'string' || c.player.length > 64)) {
       throw Error('Nama pemain tidak valid.');
@@ -202,7 +204,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
   }
   function online(bot,session) {
     const entry = attached.get(bot);
-    return bot.session === session && ready(bot) && entry?.session === session && !entry.dead && !entry.ended;
+    return bot.session === session && ready(bot) && entry?.session === session &&
+      !entry.dead && !entry.ended && !entry.awaitingPosition;
   }
   function discardQueued(bot,reason,match,state = 'Interrupted') {
     const queue = queues.get(bot);
@@ -226,12 +229,13 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       payload.sender.toLowerCase() === node.config.sender.trim().toLowerCase()) :
     type === 'Player joins' ? matches(payload.player,node.config.player?.trim()) :
     type === 'Window opens' ? matchesWindow(payload.window,node.config) :
+    worldEventTypes.includes(type) ? matchesWorldEvent(type,node.config,payload) :
     inventoryChanges.includes(type) ? payload.item === itemName(node.config.item) && payload.amount >= (node.config.amount ?? 1) : true
   );
-  function dispatch(bot, type, payload = {}) {
+  function dispatch(bot, type, payload = {}, checkStops = true) {
     if (closing || bot.session?.manual || (type !== 'Death' && !online(bot,bot.session))) return;
     const active = running.get(bot);
-    if (active?.macro.stops.some(stop => eventMatch(stop,type,payload))) active.controller.abort('Kondisi stop · ' + type);
+    if (checkStops && active?.macro.stops.some(stop => eventMatch(stop,type,payload))) active.controller.abort('Kondisi stop · ' + type);
     for (const {owner, macro} of definitions) {
       if (!macro?.auto || !assigned(owner,macro,bot) || !eventMatch(macro.trigger,type,payload)) continue;
       if (type === 'Window opens' && active?.owner === owner && active.macro.id === macro.id) continue;
@@ -263,27 +267,40 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     const session = bot.session;
     const client = session.bot;
     const listeners = [];
-    const on = (name, action) => {
+    const on = (name, action, emitter = client, prepend = false) => {
       const handler = (...args) => {
         if (closing || attached.get(bot) !== entry || entry.ended || bot.session !== session) return;
         action(...args);
       };
-      client.on(name,handler);
-      listeners.push([name,handler]);
+      if (prepend) emitter.prependListener(name,handler);
+      else emitter.on(name,handler);
+      listeners.push([emitter,name,handler]);
     };
     const inventory = client.inventory?.items && observeInventory(client.inventory,(type,payload) => {
       if (online(bot,session)) dispatch(bot,type,payload);
     });
     session.stopMacros = () => {
       entry.nearby.clear();
+      pendingWorld = null;
       interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
       return running.get(bot)?.done;
     };
     const entry = {session, full:new Map(), timers:new Map(), nearby:new Map(), remove() {
       delete session.stopMacros;
       inventory?.close();
-      for (const [name,action] of listeners) client.removeListener(name,action);
+      for (const [emitter,name,action] of listeners) emitter.removeListener(name,action);
     }};
+    let currentDimension = dimension(client.game?.dimension);
+    let period = null;
+    let pendingWorld = null;
+    let beforePosition;
+    function dispatchWorldWhenReady() {
+      if (!pendingWorld || !online(bot,session)) return;
+      const payload = pendingWorld;
+      pendingWorld = null;
+      // The transition's stop conditions were evaluated before invalidating the previous run.
+      dispatch(bot,'World change',payload,false);
+    }
     let health = client.health;
     on('health', () => {
       if (client.health < health) dispatch(bot,'Damaged',{loss:health-client.health});
@@ -292,23 +309,70 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     on('death', () => {
       entry.dead = true;
       entry.nearby.clear();
+      period = null;
+      pendingWorld = null;
       interrupt(bot,'Bot mati.');
       dispatch(bot,'Death');
     });
-    on('spawn', () => { entry.dead = false; health = client.health; inventory?.reset(); });
+    on('spawn', () => {
+      entry.dead = false;
+      health = client.health;
+      inventory?.reset();
+      dispatchWorldWhenReady();
+    });
+    on('respawn', () => {
+      entry.awaitingPosition = true;
+      period = null;
+      interrupt(bot,'Bot berpindah lokasi saat respawn.',job =>
+        !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
+    });
     on('end', () => {
       entry.ended = true;
       interrupt(bot,'Bot terputus.');
     });
     on('game', () => {
-      if (entry.dimension !== client.game.dimension) {
-        entry.nearby.clear();
-        // A death in another dimension can respawn the bot back in the overworld.
-        interrupt(bot,'Dimensi berubah.',job => !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
-      }
-      entry.dimension = client.game.dimension;
+      const from = currentDimension;
+      const to = dimension(client.game?.dimension);
+      if (!to || from === to) return;
+      currentDimension = to;
+      if (!from) return;
+      entry.nearby.clear();
+      period = null;
+      entry.awaitingPosition = !!client._client;
+      const payload = {from,to};
+      pendingWorld = !entry.dead && !session.manual ? payload : null;
+      const active = running.get(bot);
+      const configuredStop = active?.macro.stops.some(stop=>eventMatch(stop,'World change',payload));
+      // Runs from the previous dimension are invalid, even without an explicit stop.
+      interrupt(bot,configuredStop ? 'Kondisi stop · World change' : 'Dimensi berubah.',
+        job => !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
     });
-    entry.dimension = client.game?.dimension;
+    on('time', () => {
+      const tick = client.time?.timeOfDay;
+      if (!online(bot,session) || !Number.isInteger(tick) || tick < 0 || tick >= 24000) return;
+      const next = tick < 13000 ? 'Day' : 'Night';
+      const previous = period;
+      period = next;
+      if (previous && next !== previous) dispatch(bot,'Night / day',{period:next});
+    });
+    if (client._client) {
+      // The protocol's position packet can be relative. Measure the resolved delta
+      // around Mineflayer's handler, excluding normal walking and spawn placement.
+      on('position',()=>{beforePosition = client.entity?.position?.clone();},client._client,true);
+      on('position',()=>{
+        const previous = beforePosition;
+        beforePosition = undefined;
+        if (entry.awaitingPosition) {
+          entry.awaitingPosition = false;
+          dispatchWorldWhenReady();
+          return;
+        }
+        const distance = previous && client.entity?.position?.distanceTo(previous);
+        if (Number.isFinite(distance) && distance >= 1 && !entry.dead && !pendingWorld) {
+          dispatch(bot,'Teleported',{distance,world:currentDimension});
+        }
+      },client._client);
+    }
     on('windowOpen', window => {
       if (window === client.currentWindow && online(bot,session)) dispatch(bot,'Window opens',{window});
     });
@@ -346,7 +410,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     for (const bot of manager.list) {
       if (!ready(bot)) continue;
       const entry = attached.get(bot) || attach(bot);
-      if (entry.ended || entry.dead) continue;
+      if (entry.ended || entry.dead || entry.awaitingPosition) continue;
       if (bot.session.manual) {
         entry.nearby.clear();
         interrupt(bot,'Kontrol manual mengambil alih.');
