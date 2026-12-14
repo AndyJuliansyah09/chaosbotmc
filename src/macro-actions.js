@@ -10,7 +10,8 @@ const inputActions = new Map([
   ['Sneak once','sneak'],['Hold sneak','sneak'],['Release sneak','sneak'],
   ['Jump once','jump'],['Hold jump','jump'],['Release jump','jump'],
 ]);
-const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable',...inputActions.keys()]);
+const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move',...inputActions.keys()]);
+const directionKeys = new Map([['Forward','forward'],['Back','back'],['Left','left'],['Right','right']]);
 const radians = Math.PI/180;
 const air = new Set(['air','cave_air','void_air']);
 const within = (value,min,max) => Number.isFinite(value) && value >= min && value <= max;
@@ -45,6 +46,10 @@ function validatePlayerAction(type,config) {
     case 'Jump once':
       if (within(config.timeout,1,30)) return;
       throw Error('Jump once · isi timeout 1–30 detik.');
+    case 'Move':
+      if (directionKeys.has(config.direction) && within(config.seconds,1,30) &&
+          (config.mode === 'Walk' || (config.mode === 'Sprint' && config.direction === 'Forward'))) return;
+      throw Error('Move · pilih arah dan durasi 1–30 detik. Sprint memerlukan arah Forward.');
   }
 }
 
@@ -198,6 +203,24 @@ async function jumpOnce(config,client,controls,signal,beforeAction,check) {
   }
 }
 
+async function move(config,client,controls,signal,beforeAction,check) {
+  if (!client.physicsEnabled) throw Error('Move · physics bot harus aktif.');
+  if (!client.blockAt(client.entity.position)) throw Error('Move · chunk bot belum dimuat.');
+  if (['forward','back','left','right','sprint'].some(key=>client.getControlState(key))) {
+    throw Error('Move · input gerak sudah digunakan.');
+  }
+  const keys = [directionKeys.get(config.direction)];
+  if (config.mode === 'Sprint') keys.push('sprint');
+  beforeAction();
+  try {
+    for (const key of keys) controls.start(key,'Move');
+    await sleep(config.seconds*1000,null,{signal});
+  } finally {
+    for (const key of keys.reverse()) controls.release(key);
+  }
+  check();
+}
+
 async function runPlayerAction(type,config,client,vars,controls,signal,beforeAction,check) {
   const key = inputActions.get(type);
   if (type.startsWith('Release ')) {
@@ -207,6 +230,7 @@ async function runPlayerAction(type,config,client,vars,controls,signal,beforeAct
   if (client.currentWindow) throw Error(type+' · tutup menu sebelum memakai kontrol bot.');
   if (client.targetDigBlock) throw Error(type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
   if (type === 'Jump once') return jumpOnce(config,client,controls,signal,beforeAction,check);
+  if (type === 'Move') return move(config,client,controls,signal,beforeAction,check);
   if (key === 'jump') checkJump(client,type);
   beforeAction();
   if (!key) return aim(type,config,client,vars,signal,check);

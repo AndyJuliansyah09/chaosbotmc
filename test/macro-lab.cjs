@@ -47,7 +47,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   const localBots = partner ? [instance,partner] : [instance];
   const manager = { list:localBots, get:name => localBots.find(bot=>bot.name === name) };
   const commands = [];
-  const actionPackets = {look:[],sneak:[],position:[]};
+  const actionPackets = {look:[],sneak:[],sprint:[],position:[]};
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
   const minePosition = new Vec3(0,64,2);
@@ -147,13 +147,15 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
       connection.on(type,({yaw,pitch})=>actionPackets.look.push({bot:actor,yaw,pitch}));
     }
     for (const type of ['position','position_look']) {
-      connection.on(type,({y,onGround})=>actionPackets.position.push({bot:actor,y,onGround}));
+      connection.on(type,({x,y,z,onGround})=>actionPackets.position.push({bot:actor,x,y,z,onGround}));
     }
     connection.on('entity_action',({actionId})=>{
       const start = actionId===0 || actionId==='start_sneaking';
       if (start || actionId===1 || actionId==='stop_sneaking') {
         actionPackets.sneak.push({bot:actor,active:start,at:Date.now()});
       }
+      const sprint = actionId===3 || actionId==='start_sprinting';
+      if (sprint || actionId===4 || actionId==='stop_sprinting') actionPackets.sprint.push({bot:actor,active:sprint});
     });
     connection.on('arm_animation',()=>mining.swings.push(Date.now()));
     connection.on('block_dig',({status,location,sequence}) => {

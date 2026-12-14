@@ -146,13 +146,13 @@
   const checkField = ['check', 'Kondisi', catalog.if, 'Health is low'];
   const repeatChecks = ['Health is low', 'A variable', 'Inventory full', 'Has an item', 'Item is gone',
     'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty',
-    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone'];
+    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone', 'Bot is still'];
 
   Object.assign(fields, {
     'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
     Teleported: [num('distance', 'Perpindahan minimum dari server (blok)', 8), world],
     'Night / day': [choice('period', 'Peralihan', 'Day', 'Night')],
-    'Bot stops moving': [num('epsilon', 'Toleransi (blok)', 0.05), seconds],
+    'Bot stops moving': [num('epsilon', 'Toleransi gerak (0–4 blok)', 0.05), num('seconds', 'Lama diam (1–30 detik)', 2)],
     'Tool durability': [hand, text('item', 'Item ID'), num('remaining', 'Durability tersisa', 10)],
     'Window opens': windowFields,
     'Sign opens': signFields,
@@ -178,7 +178,7 @@
     'Swap hands': [text('item', 'Item yang diharapkan')],
     Drop: [item, amount],
     'Drop all': [choice('dropMode', 'Cakupan', 'Matching item', 'All inventory'), item],
-    Move: [choice('direction', 'Arah', 'Forward', 'Back', 'Left', 'Right'), choice('mode', 'Mode', 'Walk', 'Sprint'), seconds],
+    Move: [choice('direction', 'Arah', 'Forward', 'Back', 'Left', 'Right'), choice('mode', 'Mode (Sprint hanya Forward)', 'Walk', 'Sprint'), num('seconds', 'Durasi (1–30 detik)', 2)],
     'Walk to': [...pos, world, num('tolerance', 'Toleransi (blok)', 1), timeout],
     Look: [num('yaw', 'Yaw Minecraft (0° ke selatan)', 0), num('pitch', 'Pitch Minecraft (positif ke bawah)', 0)],
     'Look at entity': [text('entity', 'Entity ID atau nama', '', false), radius],

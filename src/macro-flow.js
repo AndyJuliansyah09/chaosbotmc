@@ -3,6 +3,7 @@
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { matchesWindow,validateWindowFilters } = require('./macro-gui');
 const { heldItem,remainingDurability,validateMining } = require('./macro-mining');
+const {validateStill} = require('./macro-motion');
 const worldChecks = require('./macro-world-checks');
 const {entityChecks} = require('./macro-nearby');
 
@@ -62,6 +63,7 @@ function inventoryFull(client, config) {
 }
 
 function validateCheck(config) {
+  if (config.check === 'Bot is still') return validateStill(config);
   const {check,hp,variable,operator,item,slot} = config;
   if (check === 'Inventory full') return validateInventoryFull(config);
   if (check === 'Tool is worn') return validateMining('Tool durability',config);
@@ -134,7 +136,8 @@ function interpolate(value, variables, onReference) {
   return result;
 }
 
-function evaluate(config, client, variables) {
+function evaluate(config, client, variables, motion) {
+  if (config.check === 'Bot is still') return motion?.still(config) === true;
   const {check,slot} = config;
   if (check === 'Health is low') return client.health <= config.hp;
   if (check === 'Inventory full') return inventoryFull(client,config);

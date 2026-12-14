@@ -9,17 +9,19 @@ const { isDeepStrictEqual } = require('node:util');
 const inventoryChanges = ['Item appears', 'Item disappears'];
 const {appearanceTypes,departureTypes,nearbyTypes,validateNearby,matchesNearby} = require('./macro-nearby');
 const blockInRange = require('./macro-world-checks').get('Block in range');
+const {validateStill,createMotionHistory} = require('./macro-motion');
+const stateTriggerTypes = new Set(['Bot stops moving','Tool durability']);
 const {worldEventTypes,dimension,validateWorldEvent,matchesWorldEvent} = require('./macro-world-events');
 const proximityTypes = new Set([...nearbyTypes,'Block in range']);
-const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes]);
-const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes]);
+const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
+const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
 const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
   bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const matches = (value, filter) => String(value ?? '').toLowerCase().includes(String(filter ?? '').toLowerCase());
 const {createGuiRun,validateGui,validateWindowFilters,matchesWindow} = require('./macro-gui');
 const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
-const {createMiningRun,validateMining} = require('./macro-mining');
+const {createMiningRun,validateMining,heldItem,remainingDurability} = require('./macro-mining');
 const {playerActions,validatePlayerAction,createControlRun,runPlayerAction} = require('./macro-actions');
 const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
   interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
@@ -57,11 +59,28 @@ function proximityChangedMessage(type) {
   return 'Entitas pemicu sudah tidak berada dalam radius.';
 }
 
+function stateTriggerValue(type,config,client,motion) {
+  if (type === 'Bot stops moving') return motion.still(config);
+  const remaining = remainingDurability(client,heldItem(client,config.hand),config.item);
+  return remaining !== null && remaining <= config.remaining;
+}
+
+function stateChangedMessage(type) {
+  return type === 'Bot stops moving' ? 'Bot kembali bergerak sebelum macro dimulai.' : 'Alat pemicu sudah berubah atau melewati ambang durability.';
+}
+
 function checkStateStops(job) {
   if (!job || job.controller.signal.aborted) return;
   const client = job.session.bot;
   if (!client) return;
   for (const {id,type,config} of job.macro.stops) {
+    if (type === 'Bot stops moving') {
+      const previous = job.motionStops.get(id);
+      const still = job.motion.still(config);
+      if (still !== null) job.motionStops.set(id,still);
+      if (previous === false && still === true) job.controller.abort('Kondisi stop · '+type);
+      if (job.controller.signal.aborted) return;
+    }
     let left = false;
     if (departureTypes.has(type)) {
       const current = nearbyKeys(client,type,config);
@@ -121,6 +140,7 @@ function validate(macro,{allowCut = false} = {}) {
       throw Error('Block in range · isi Block ID dan radius bulat 1–32 blok.');
     }
     if (worldEventTypes.includes(node.type)) validateWorldEvent(node.type,c);
+    if (node.type === 'Bot stops moving') validateStill(c);
     if (node.type === 'Damaged' && !finite(c.damage,0,2048)) throw Error('Batas damage tidak valid.');
     if (node.type === 'Player joins' && c.player != null && (typeof c.player !== 'string' || c.player.length > 64)) {
       throw Error('Nama pemain tidak valid.');
@@ -237,7 +257,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     for (const entry of attached.values()) {
       entry.full.delete(key);
       entry.timers.delete(key);
-      entry.proximity.delete(key);
+      entry.samples.delete(key);
     }
     db.prepare('DELETE FROM macro_trigger_state WHERE owner=? AND macro=?').run(owner,id);
   }
@@ -292,23 +312,34 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     if (seconds) storeCooldown.run(...identity,now+seconds*1000);
     return enqueue(owner,macro,bot,'Auto',payload);
   }
-  function sampleProximity(entry,owner,macro,bot,blockSamples = new Map()) {
+  function sampleObservedTrigger(entry,owner,macro,bot,blockSamples = new Map()) {
     const key = keyOf(owner,macro.id);
     const {type,config} = macro.trigger;
     const client = entry.session.bot;
-    const previous = entry.proximity.get(key);
+    const previous = entry.samples.get(key);
+    if (stateTriggerTypes.has(type)) {
+      const current = stateTriggerValue(type,config,client,entry.motion);
+      if (current !== null) entry.samples.set(key,current);
+      if (current === true && previous === false) enqueueAuto(owner,macro,bot,{stateEdge:true});
+      return;
+    }
     if (type === 'Block in range') {
       const filterKey = JSON.stringify([config.block.trim().toLowerCase().replace(/^minecraft:/,''),config.radius]);
       if (!blockSamples.has(filterKey)) blockSamples.set(filterKey,blockInRange.test(config,client));
       const current = blockSamples.get(filterKey);
-      entry.proximity.set(key,current);
+      entry.samples.set(key,current);
       if (current && previous === false) enqueueAuto(owner,macro,bot,{proximity:true});
       return;
     }
     const current = nearbyKeys(client,type,config);
-    entry.proximity.set(key,current);
+    entry.samples.set(key,current);
     const proximity = proximityTransition(current,previous,departureTypes.has(type));
     if (proximity.length) enqueueAuto(owner,macro,bot,{proximity});
+  }
+  function resetMotion(bot,entry) {
+    entry.motion.reset();
+    for (const key of entry.motionKeys) entry.samples.delete(key);
+    running.get(bot)?.motionStops.clear();
   }
   function attach(bot) {
     const session = bot.session;
@@ -327,12 +358,14 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (online(bot,session)) dispatch(bot,type,payload);
     });
     session.stopMacros = () => {
-      entry.proximity.clear();
+      entry.samples.clear();
+      resetMotion(bot,entry);
       pendingWorld = null;
       interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
       return running.get(bot)?.done;
     };
-    const entry = {session, full:new Map(), timers:new Map(), proximity:new Map(), remove() {
+    const entry = {session, full:new Map(), timers:new Map(), samples:new Map(), motionKeys:new Set(),
+      motion:createMotionHistory(), remove() {
       delete session.stopMacros;
       inventory?.close();
       for (const [emitter,name,action] of listeners) emitter.removeListener(name,action);
@@ -355,7 +388,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('death', () => {
       entry.dead = true;
-      entry.proximity.clear();
+      entry.samples.clear();
+      resetMotion(bot,entry);
       period = null;
       pendingWorld = null;
       interrupt(bot,'Bot mati.');
@@ -369,7 +403,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('respawn', () => {
       entry.awaitingPosition = true;
-      entry.proximity.clear();
+      entry.samples.clear();
+      resetMotion(bot,entry);
       period = null;
       interrupt(bot,'Bot berpindah lokasi saat respawn.',job =>
         !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
@@ -384,7 +419,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (!to || from === to) return;
       currentDimension = to;
       if (!from) return;
-      entry.proximity.clear();
+      entry.samples.clear();
+      resetMotion(bot,entry);
       period = null;
       entry.awaitingPosition = !!client._client;
       const payload = {from,to};
@@ -417,10 +453,14 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         }
         const distance = previous && client.entity?.position?.distanceTo(previous);
         if (Number.isFinite(distance) && distance >= 1 && !entry.dead && !pendingWorld) {
+          resetMotion(bot,entry);
           dispatch(bot,'Teleported',{distance,world:currentDimension});
         }
       },client._client);
     }
+    on('move',()=>{
+      if (!beforePosition && online(bot,session) && !session.manual) entry.motion.record(client.entity?.position);
+    });
     on('windowOpen', window => {
       if (window === client.currentWindow && online(bot,session)) dispatch(bot,'Window opens',{window});
     });
@@ -460,22 +500,26 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       const entry = attached.get(bot) || attach(bot);
       if (entry.ended || entry.dead || entry.awaitingPosition) continue;
       if (bot.session.manual) {
-        entry.proximity.clear();
+        entry.samples.clear();
+        resetMotion(bot,entry);
         interrupt(bot,'Kontrol manual mengambil alih.');
         continue;
       }
       if (running.has(bot) || queues.has(bot)) interrupt(bot,'Akses bot dicabut.',job=>!access(job.owner,bot));
+      entry.motion.record(entry.session.bot.entity.position);
       const active = running.get(bot);
       checkStateStops(active);
-      const proximityKeys = new Set();
+      const observedKeys = new Set();
+      const motionKeys = new Set();
       const blockSamples = new Map();
       for (const {owner,macro,version,schedule} of definitions) {
         if (!macro?.auto || !assigned(owner,macro,bot)) continue;
         const {type,config:c} = macro.trigger;
         const key = keyOf(owner,macro.id);
-        if (proximityTypes.has(type)) {
-          proximityKeys.add(key);
-          sampleProximity(entry,owner,macro,bot,blockSamples);
+        if (proximityTypes.has(type) || stateTriggerTypes.has(type)) {
+          observedKeys.add(key);
+          if (type === 'Bot stops moving') motionKeys.add(key);
+          sampleObservedTrigger(entry,owner,macro,bot,blockSamples);
         } else if (type === 'Inventory full') {
           const full = inventoryFull(entry.session.bot,c);
           let prior = entry.full.get(key);
@@ -499,7 +543,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           }
         }
       }
-      for (const key of entry.proximity.keys()) if (!proximityKeys.has(key)) entry.proximity.delete(key);
+      for (const key of entry.samples.keys()) if (!observedKeys.has(key)) entry.samples.delete(key);
+      entry.motionKeys = motionKeys;
       pump(bot);
     }
   }
@@ -547,6 +592,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         complete(job,'Interrupted',proximityChangedMessage(job.macro.trigger.type));
         continue;
       }
+      job.motion = attached.get(bot).motion;
+      job.motionStops = new Map();
+      if (job.payload.stateEdge && stateTriggerValue(job.macro.trigger.type,job.macro.trigger.config,job.session.bot,job.motion) !== true) {
+        complete(job,'Interrupted',stateChangedMessage(job.macro.trigger.type));
+        continue;
+      }
       job.departureStops = new Map();
       running.set(bot,job);
       job.done = execute(job).finally(() => {
@@ -569,7 +620,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     let pendingFull = job.mode === 'Auto' && macro.trigger.type === 'Inventory full';
     let pendingProximity = !!job.payload.proximity;
     let gui, mining, controls;
-    const condition = config => evaluate(config,session.bot,vars);
+    let pendingStateEdge = !!job.payload.stateEdge;
+    const condition = config => evaluate(config,session.bot,vars,job.motion);
     function stepLog(message) {
       job.log.push(message);
       if (job.log.length > 250) job.log.shift();
@@ -595,8 +647,13 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         controller.abort(proximityChangedMessage(macro.trigger.type));
         controller.signal.throwIfAborted();
       }
+      if (pendingStateEdge && stateTriggerValue(macro.trigger.type,macro.trigger.config,session.bot,job.motion) !== true) {
+        controller.abort(stateChangedMessage(macro.trigger.type));
+        controller.signal.throwIfAborted();
+      }
       pendingFull = false;
       pendingProximity = false;
+      pendingStateEdge = false;
     }
     async function run(list) {
       for (const node of list) {
@@ -776,7 +833,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         const previous = definitions.find(row=>row.owner === owner && row.id === body.id)?.macro;
         write.run(owner,body.id,version,JSON.stringify(macro));
         reload();
-        const proximityChanged = previous?.auto !== macro.auto || !isDeepStrictEqual(previous?.trigger,macro.trigger) ||
+        const observationChanged = previous?.auto !== macro.auto || !isDeepStrictEqual(previous?.trigger,macro.trigger) ||
           !isDeepStrictEqual(previous?.assignment,macro.assignment);
         if (current) {
           const changed = ['steps','stops','assignment','trigger'].some(key => !isDeepStrictEqual(previous?.[key],macro[key]));
@@ -790,11 +847,14 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
             }
           } else if (!macro.auto) stop(owner,body.id,null,'Auto');
         }
-        if (proximityChanged && proximityTypes.has(macro.trigger.type)) {
+        if (observationChanged && (proximityTypes.has(macro.trigger.type) || stateTriggerTypes.has(macro.trigger.type))) {
           for (const [bot,entry] of attached) {
-            entry.proximity.delete(keyOf(owner,macro.id));
+            const key = keyOf(owner,macro.id);
+            entry.samples.delete(key);
+            entry.motionKeys.delete(key);
             if (macro.auto && online(bot,entry.session) && !entry.session.manual && assigned(owner,macro,bot)) {
-              sampleProximity(entry,owner,macro,bot);
+              if (macro.trigger.type === 'Bot stops moving') entry.motionKeys.add(key);
+              sampleObservedTrigger(entry,owner,macro,bot);
             }
           }
         }
