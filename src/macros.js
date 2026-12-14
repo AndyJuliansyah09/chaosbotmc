@@ -20,7 +20,7 @@ const matches = (value, filter) => String(value ?? '').toLowerCase().includes(St
 const {createGuiRun,validateGui,validateWindowFilters,matchesWindow} = require('./macro-gui');
 const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
 const {createMiningRun,validateMining} = require('./macro-mining');
-const {playerActions,validatePlayerAction,runPlayerAction} = require('./macro-actions');
+const {playerActions,validatePlayerAction,createControlRun,runPlayerAction} = require('./macro-actions');
 const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
   interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -568,7 +568,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     let dispatched = 0;
     let pendingFull = job.mode === 'Auto' && macro.trigger.type === 'Inventory full';
     let pendingProximity = !!job.payload.proximity;
-    let gui, mining;
+    let gui, mining, controls;
     const condition = config => evaluate(config,session.bot,vars);
     function stepLog(message) {
       job.log.push(message);
@@ -606,8 +606,11 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         stepLog(node.type);
         const c = node.config;
         if (playerActions.has(node.type)) {
-          if (mining?.isHeld()) throw Error(node.type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
-          await runPlayerAction(node.type,c,session.bot,vars,controller.signal,beforeAction,check);
+          if (mining?.isHeld() && !node.type.startsWith('Release ')) {
+            throw Error(node.type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
+          }
+          controls ??= createControlRun(session.bot,controller);
+          await runPlayerAction(node.type,c,session.bot,vars,controls,controller.signal,beforeAction,check);
           continue;
         }
         if (node.type === 'Wait') await sleep(c.seconds*1000,null,{signal:controller.signal});
@@ -667,6 +670,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         }
         if (node.type === 'One at a time') {
           if (mining?.isHeld()) throw Error('Lepaskan klik kiri sebelum menunggu giliran.');
+          if (controls?.isHeld()) throw Error('Lepaskan sneak dan jump sebelum menunggu giliran.');
           const task = c.task.trim();
           const key = JSON.stringify([job.owner,bot.server?.host?.toLowerCase(),bot.server?.port,task]);
           stepLog('Menunggu giliran · '+task);
@@ -676,7 +680,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
             stepLog('Giliran mulai · '+task);
             if (!await run(node.body)) return false;
           } finally {
-            try { await mining?.release(false); }
+            try {
+              try { controls?.releaseAll(); }
+              finally { await mining?.release(false); }
+            }
             finally { releaseTask(); }
             stepLog('Giliran selesai · '+task);
           }
@@ -710,6 +717,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       }
       const connected = await run(macro.steps);
       check();
+      controls?.releaseAll();
       await mining?.release(false);
       check();
       complete(job,connected ? 'Completed' : 'Failed',connected ? null : 'Jalur terputus.');
@@ -718,8 +726,11 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         controller.signal.aborted ? String(controller.signal.reason) : String(error.message));
     } finally {
       try {
-        gui?.dispose();
-        await mining?.dispose();
+        try { controls?.dispose(); }
+        finally {
+          gui?.dispose();
+          await mining?.dispose();
+        }
       } finally {
         session.macroControl = false;
         clearTimeout(timeout);

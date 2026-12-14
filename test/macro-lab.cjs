@@ -29,7 +29,7 @@ const file = process.env.MACRO_LAB_DB || path.join(__dirname, '..', '..', 'macro
 const owner = { id:'macro-lab', menu:'member', revision:0 };
 const token = randomBytes(24).toString('hex');
 
-async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {}) {
+async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physicsEnabled = false} = {}) {
   const fixture = protocol.createServer({version, host, port:0, 'online-mode':false});
   const hub = new EventEmitter();
   const store = {
@@ -47,7 +47,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   const localBots = partner ? [instance,partner] : [instance];
   const manager = { list:localBots, get:name => localBots.find(bot=>bot.name === name) };
   const commands = [];
-  const actionPackets = {look:[],sneak:[]};
+  const actionPackets = {look:[],sneak:[],position:[]};
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
   const minePosition = new Vec3(0,64,2);
@@ -146,6 +146,9 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
     for (const type of ['look','position_look']) {
       connection.on(type,({yaw,pitch})=>actionPackets.look.push({bot:actor,yaw,pitch}));
     }
+    for (const type of ['position','position_look']) {
+      connection.on(type,({y,onGround})=>actionPackets.position.push({bot:actor,y,onGround}));
+    }
     connection.on('entity_action',({actionId})=>{
       const start = actionId===0 || actionId==='start_sneaking';
       if (start || actionId===1 || actionId==='stop_sneaking') {
@@ -220,7 +223,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1'} = {})
   instance.server.port = fixture.socketServer.address().port;
   async function connect(target = instance) {
     target.server.port = instance.server.port;
-    const bot = mineflayer.createBot({host,port:target.server.port,version,username:target.cfg.username,auth:'offline',physicsEnabled:false,respawn:true});
+    const bot = mineflayer.createBot({host,port:target.server.port,version,username:target.cfg.username,auth:'offline',physicsEnabled,respawn:true});
     if (target === instance) minecraft = bot;
     const session = {bot,booted:false,startedAt:Date.now(),redactPassword:String};
     target.session = session;

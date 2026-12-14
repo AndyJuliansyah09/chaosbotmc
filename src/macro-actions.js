@@ -1,12 +1,16 @@
 'use strict';
 
-const {once} = require('node:events');
+const {on,once} = require('node:events');
 const {setTimeout:sleep} = require('node:timers/promises');
 const {Vec3} = require('vec3');
 const {closestEntity} = require('./macro-nearby');
 const {dimension} = require('./macro-world-events');
 
-const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Sneak once']);
+const inputActions = new Map([
+  ['Sneak once','sneak'],['Hold sneak','sneak'],['Release sneak','sneak'],
+  ['Jump once','jump'],['Hold jump','jump'],['Release jump','jump'],
+]);
+const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable',...inputActions.keys()]);
 const radians = Math.PI/180;
 const air = new Set(['air','cave_air','void_air']);
 const within = (value,min,max) => Number.isFinite(value) && value >= min && value <= max;
@@ -34,6 +38,13 @@ function validatePlayerAction(type,config) {
     case 'Sneak once':
       if (within(config.seconds,1,30)) return;
       throw Error('Sneak once · isi durasi 1–30 detik.');
+    case 'Hold sneak':
+    case 'Hold jump':
+      if (within(config.maxHold,1,30)) return;
+      throw Error(type+' · isi batas tahan 1–30 detik.');
+    case 'Jump once':
+      if (within(config.timeout,1,30)) return;
+      throw Error('Jump once · isi timeout 1–30 detik.');
   }
 }
 
@@ -92,19 +103,121 @@ async function aim(type,config,client,vars,signal,check) {
   }
 }
 
-async function runPlayerAction(type,config,client,vars,signal,beforeAction,check) {
+function createControlRun(client,controller) {
+  const {signal} = controller;
+  const held = new Map();
+  function release(key) {
+    if (!held.has(key)) return;
+    clearTimeout(held.get(key));
+    held.delete(key);
+    if (key === 'jump') client.jumpQueued = false;
+    client.setControlState(key,false);
+  }
+  function releaseAll() {
+    let failure;
+    for (const key of held.keys()) {
+      try { release(key); }
+      catch (error) { failure ??= error; }
+    }
+    if (failure) throw failure;
+  }
+  function onAbort() {
+    // Mineflayer updates the local key state before writing to the connection.
+    // A closing connection must not turn an abort listener into an uncaught error.
+    try { releaseAll(); } catch {}
+  }
+  function windowOpened() {
+    if (held.size) controller.abort('Menu terbuka saat input ditahan.');
+  }
+  signal.addEventListener('abort',onAbort,{once:true});
+  client.on('windowOpen',windowOpened);
+  function assertFree(key,type) {
+    if (held.has(key) || client.getControlState(key) || (key === 'jump' && client.jumpQueued)) {
+      throw Error(type+' · input '+key+' sudah digunakan.');
+    }
+  }
+  function start(key,type,maxHold) {
+    signal.throwIfAborted();
+    assertFree(key,type);
+    const timer = maxHold ? setTimeout(()=>{
+      try { release(key); }
+      catch (error) { controller.abort(type+' · gagal melepas input: '+error.message); }
+    },maxHold*1000) : null;
+    held.set(key,timer);
+    try {
+      client.setControlState(key,true);
+    } catch (error) {
+      release(key);
+      throw error;
+    }
+  }
+  return {assertFree,start,release,releaseAll,isHeld:()=>held.size>0,dispose() {
+    signal.removeEventListener('abort',onAbort);
+    client.removeListener('windowOpen',windowOpened);
+    releaseAll();
+  }};
+}
+
+function checkJump(client,type) {
+  if (!client.physicsEnabled) throw Error(type+' · physics bot harus aktif.');
+  if (client.entity.isInWater || client.entity.isInLava) throw Error(type+' · bot berada di dalam cairan.');
+}
+
+async function untilPhysics(client,signal,check,condition) {
+  signal.throwIfAborted();
+  check();
+  if (condition()) return;
+  for await (const _ of on(client,'physicsTick',{signal})) {
+    signal.throwIfAborted();
+    check();
+    if (condition()) return;
+  }
+}
+
+async function jumpOnce(config,client,controls,signal,beforeAction,check) {
+  const limit = AbortSignal.any([signal,AbortSignal.timeout(Math.ceil(config.timeout*1000))]);
+  const checkReady = () => {
+    check();
+    checkJump(client,'Jump once');
+    if (client.currentWindow || client.targetDigBlock) throw Error('Jump once · kontrol bot sedang digunakan.');
+  };
+  try {
+    controls.assertFree('jump','Jump once');
+    await untilPhysics(client,limit,checkReady,()=>client.entity.onGround && client.jumpTicks === 0);
+    beforeAction();
+    const y = client.entity.position.y;
+    controls.start('jump','Jump once');
+    try {
+      await untilPhysics(client,limit,checkReady,()=>!client.entity.onGround && client.entity.position.y > y+.02);
+    } finally {
+      controls.release('jump');
+    }
+  } catch (error) {
+    if (limit.aborted && !signal.aborted) throw Error('Jump once · timeout menunggu lompatan.');
+    throw error;
+  }
+}
+
+async function runPlayerAction(type,config,client,vars,controls,signal,beforeAction,check) {
+  const key = inputActions.get(type);
+  if (type.startsWith('Release ')) {
+    controls.release(key);
+    return;
+  }
   if (client.currentWindow) throw Error(type+' · tutup menu sebelum memakai kontrol bot.');
   if (client.targetDigBlock) throw Error(type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
+  if (type === 'Jump once') return jumpOnce(config,client,controls,signal,beforeAction,check);
+  if (key === 'jump') checkJump(client,type);
   beforeAction();
-  if (type !== 'Sneak once') return aim(type,config,client,vars,signal,check);
-  if (client.getControlState('sneak')) throw Error('Sneak once · input sneak sudah digunakan.');
+  if (!key) return aim(type,config,client,vars,signal,check);
+  controls.start(key,type,type.startsWith('Hold ') ? config.maxHold : undefined);
+  if (type !== 'Sneak once') return;
   try {
-    client.setControlState('sneak',true);
     await sleep(config.seconds*1000,null,{signal});
   } finally {
-    client.setControlState('sneak',false);
+    controls.release(key);
   }
   check();
 }
 
-module.exports = {playerActions,validatePlayerAction,runPlayerAction};
+module.exports = {playerActions,validatePlayerAction,createControlRun,runPlayerAction};

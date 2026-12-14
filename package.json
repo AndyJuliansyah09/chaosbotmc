@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node launch-hybrid.cjs",
     "start:hybrid": "node launch-hybrid.cjs",
-    "test:macros": "node --unhandled-rejections=strict --test --test-concurrency=1 --test-timeout=90000 test/macro-safety.cjs test/macro-integration.cjs test/macro-phase1.cjs test/macro-shop.cjs test/macro-mining.cjs test/macro-flow.cjs test/macro-if.cjs test/macro-events.cjs test/macro-world.cjs test/macro-nearby.cjs test/macro-world-events.cjs test/macro-proximity.cjs test/macro-actions.cjs"
+    "test:macros": "node --unhandled-rejections=strict --test --test-concurrency=1 --test-timeout=90000 test/macro-safety.cjs test/macro-integration.cjs test/macro-phase1.cjs test/macro-shop.cjs test/macro-mining.cjs test/macro-flow.cjs test/macro-if.cjs test/macro-events.cjs test/macro-world.cjs test/macro-nearby.cjs test/macro-world-events.cjs test/macro-proximity.cjs test/macro-actions.cjs test/macro-controls.cjs"
   },
   "engines": {
     "node": ">=22"
