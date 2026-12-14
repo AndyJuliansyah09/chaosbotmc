@@ -48,6 +48,8 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   const manager = { list:localBots, get:name => localBots.find(bot=>bot.name === name) };
   const commands = [];
   const actionPackets = {look:[],sneak:[],sprint:[],position:[]};
+  const signs = {clicks:[],writes:[],uses:[],releases:[]};
+  const signTargets = new Map();
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
   const minePosition = new Vec3(0,64,2);
@@ -159,6 +161,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     });
     connection.on('arm_animation',()=>mining.swings.push(Date.now()));
     connection.on('block_dig',({status,location,sequence}) => {
+      if (status === 5) signs.releases.push(actor);
       mining.packets.push({bot:actor,status,x:location.x,y:location.y,z:location.z});
       if (status === 0) shop.trace.push({bot:actor,action:'mine'});
       connection.write('acknowledge_player_digging',{sequenceId:sequence});
@@ -171,6 +174,18 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
       state.loot = Math.min(64,state.loot+1);
       sendInventory(connection);
       setTimeout(()=>{if (miners.size && !miningBlock) block(connection,original);},150);
+    });
+    connection.on('block_place',({location,hand,direction})=>{
+      const {x,y,z} = location;
+      signs.clicks.push({x,y,z,hand,direction});
+      const target = signTargets.get([x,y,z].join(','));
+      if (target && !connection.ended) setTimeout(()=>{
+        if (!connection.ended) connection.write('open_sign_entity',{location,isFrontText:target==='Front'});
+      },120);
+    });
+    connection.on('use_item',({hand})=>signs.uses.push(hand));
+    connection.on('update_sign',({location,isFrontText,text1,text2,text3,text4})=>{
+      signs.writes.push({location,isFrontText,lines:[text1,text2,text3,text4]});
     });
     if (primary) {
       health(20);
@@ -243,6 +258,18 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   events.hard = () => block(client,game.blocksByName.obsidian.defaultState);
   events.stone = () => block(client,stoneState);
   events.time = (ticks = 0) => client.write('update_time',{age:BigInt(ticks),time:BigInt(ticks)});
+  events.placeSign = ({x,y,z,side},present=true) => {
+    const key = [x,y,z].join(',');
+    if (present) signTargets.set(key,side);
+    else signTargets.delete(key);
+    client.write('block_change',{location:new Vec3(x,y,z),type:present?game.blocksByName.oak_sign.defaultState:0});
+  };
+  events.openSign = ({x,y,z,side})=>client.write('open_sign_entity',{
+    location:new Vec3(x,y,z),isFrontText:side==='Front',
+  });
+  events.clickWall = present=>client.write('block_change',{
+    location:new Vec3(1,65,1),type:present?stoneState:0,
+  });
   let teleportId = 1;
   events.teleport = (x,y=64,z=.5,flags=0) => client.write('position',{
     x,y,z,yaw:0,pitch:0,flags,teleportId:++teleportId,
@@ -468,7 +495,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   });
   await new Promise((resolve,reject)=>gateway.once('error',reject).listen(port,httpHost,resolve));
   const url = 'http://'+httpAuthority+':'+gateway.address().port+'/';
-  return {url,api,events,commands,shop,mining,actionPackets,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
+  return {url,api,events,commands,shop,mining,actionPackets,signs,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
 }
 
 if (require.main === module) {

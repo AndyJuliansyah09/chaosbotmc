@@ -146,7 +146,7 @@
   const checkField = ['check', 'Kondisi', catalog.if, 'Health is low'];
   const repeatChecks = ['Health is low', 'A variable', 'Inventory full', 'Has an item', 'Item is gone',
     'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty',
-    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone', 'Bot is still'];
+    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone', 'Bot is still', 'Sign is open'];
 
   Object.assign(fields, {
     'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
@@ -169,7 +169,7 @@
     'Write on sign': [...signFields, ...[1, 2, 3, 4].map(n => text('line' + n, 'Baris ' + n))],
     'Left click once': [target, num('reach', 'Jangkauan (blok)', 4)],
     'Hold left click': [text('target', 'Target X Y Z atau {{variabel}} (kosong: arah pandang)'), num('maxHold', 'Maksimum tahan (detik)', 300)],
-    'Right click once': [target, hand],
+    'Right click once': [text('target', 'Koordinat blok X Y Z (kosong: pakai item)'), hand],
     'Hold right click': [hand, num('maxHold', 'Maksimum tahan (detik)', 60)],
     'Use GUI': [...windowFields, slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click'), text('result', 'Konfirmasi chat server (kosong: window ditutup)'), timeout],
     'Use inventory': [slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click')],

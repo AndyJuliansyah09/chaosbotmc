@@ -10,7 +10,7 @@ const inputActions = new Map([
   ['Sneak once','sneak'],['Hold sneak','sneak'],['Release sneak','sneak'],
   ['Jump once','jump'],['Hold jump','jump'],['Release jump','jump'],
 ]);
-const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move',...inputActions.keys()]);
+const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Right click once',...inputActions.keys()]);
 const directionKeys = new Map([['Forward','forward'],['Back','back'],['Left','left'],['Right','right']]);
 const radians = Math.PI/180;
 const air = new Set(['air','cave_air','void_air']);
@@ -19,6 +19,17 @@ const coords = values => values.length === 3 && values.every(value => within(val
 const shortText = value => typeof value === 'string' && !!value.trim() && value.length <= 64;
 const dimensionId = /^(?:[a-z0-9_.-]+:)?[a-z0-9_/.-]+$/i;
 const coordinateText = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const integerCoordinates = /^[+-]?\d+\s+[+-]?\d+\s+[+-]?\d+$/;
+
+function clickPosition(target) {
+  if (target == null || (typeof target === 'string' && !target.trim())) return null;
+  if (typeof target !== 'string' || target.length > 100 || !integerCoordinates.test(target.trim())) {
+    throw Error('Right click once · isi koordinat X Y Z atau kosongkan untuk memakai item.');
+  }
+  const values = target.trim().split(/\s+/).map(Number);
+  if (!coords(values)) throw Error('Right click once · koordinat di luar batas.');
+  return new Vec3(...values);
+}
 
 function validatePlayerAction(type,config) {
   switch (type) {
@@ -50,6 +61,12 @@ function validatePlayerAction(type,config) {
       if (directionKeys.has(config.direction) && within(config.seconds,1,30) &&
           (config.mode === 'Walk' || (config.mode === 'Sprint' && config.direction === 'Forward'))) return;
       throw Error('Move · pilih arah dan durasi 1–30 detik. Sprint memerlukan arah Forward.');
+    case 'Right click once':
+      if (!['Main hand','Off hand'].includes(config.hand)) throw Error('Right click once · pilih tangan.');
+      if (clickPosition(config.target) && config.hand === 'Off hand') {
+        throw Error('Right click once · klik blok memerlukan Main hand.');
+      }
+      return;
   }
 }
 
@@ -221,6 +238,71 @@ async function move(config,client,controls,signal,beforeAction,check) {
   check();
 }
 
+function clickableBlock(client,position) {
+  const block = client.blockAt(position);
+  if (!block || air.has(block.name)) throw Error('Right click once · blok target kosong atau belum dimuat.');
+  const eye = client.entity.position.offset(0,client.entity.eyeHeight ?? 1.62,0);
+  const delta = position.offset(.5,.5,.5).minus(eye);
+  const distance = delta.norm();
+  if (!distance || distance>5) throw Error('Right click once · blok di luar jangkauan.');
+  let intersection;
+  // Signs have no collision shape. Model only the explicit target as a unit cube in that case.
+  const hit = client.world.raycast(eye,delta.unit(),distance+.01,(candidate,ray)=>{
+    const shapes = candidate.position.equals(position) && !candidate.shapes.length
+      ? [[0,0,0,1,1,1]] : candidate.shapes;
+    intersection = ray.intersect(shapes,candidate.position);
+    return !!intersection;
+  });
+  if (!hit?.position.equals(position)) throw Error('Right click once · blok target terhalang.');
+  return {block,intersection};
+}
+
+async function rightClickOnce(config,client,signal,beforeAction,check) {
+  const position = clickPosition(config.target);
+  if (position) {
+    const original = clickableBlock(client,position).block;
+    if (!client.supportFeature('blockPlaceHasInsideBlock')) {
+      throw Error('Right click once · format klik blok versi Minecraft ini belum didukung.');
+    }
+    beforeAction(false);
+    const max = AbortSignal.any([signal,AbortSignal.timeout(2500)]);
+    try {
+      const moved = once(client,'move',{signal:max});
+      await Promise.all([moved,client.lookAt(position.offset(.5,.5,.5),true)]);
+    } catch (error) {
+      if (max.aborted && !signal.aborted) throw Error('Right click once · timeout menunggu arah pandang.');
+      throw error;
+    }
+    check();
+    if (client.currentWindow || client.targetDigBlock) throw Error('Right click once · kontrol bot sedang digunakan.');
+    const {block,intersection} = clickableBlock(client,position);
+    if (block.stateId !== original.stateId) throw Error('Right click once · blok target berubah sebelum klik.');
+    if (!Number.isInteger(intersection.face) || intersection.face < 0 || intersection.face > 5) {
+      throw Error('Right click once · sisi blok tidak dapat ditentukan.');
+    }
+    const cursor = intersection.pos.minus(position);
+    beforeAction();
+    // Use the same packet as Mineflayer, with no second asynchronous rotation after the final guard.
+    client._client.write('block_place',{
+      location:block.position,direction:intersection.face,hand:0,
+      cursorX:cursor.x,cursorY:cursor.y,cursorZ:cursor.z,insideBlock:false,sequence:0,worldBorderHit:false,
+    });
+    client.swingArm();
+    return;
+  }
+  const offHand = config.hand === 'Off hand';
+  if (offHand && client.supportFeature('doesntHaveOffHandSlot')) throw Error('Right click once · versi ini tidak mendukung Off hand.');
+  if (client.usingHeldItem) throw Error('Right click once · item sudah digunakan.');
+  beforeAction();
+  try {
+    client.activateItem(offHand);
+    await sleep(70,null,{signal});
+  } finally {
+    if (client.usingHeldItem) client.deactivateItem();
+  }
+  check();
+}
+
 async function runPlayerAction(type,config,client,vars,controls,signal,beforeAction,check) {
   const key = inputActions.get(type);
   if (type.startsWith('Release ')) {
@@ -229,6 +311,7 @@ async function runPlayerAction(type,config,client,vars,controls,signal,beforeAct
   }
   if (client.currentWindow) throw Error(type+' · tutup menu sebelum memakai kontrol bot.');
   if (client.targetDigBlock) throw Error(type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
+  if (type === 'Right click once') return rightClickOnce(config,client,signal,beforeAction,check);
   if (type === 'Jump once') return jumpOnce(config,client,controls,signal,beforeAction,check);
   if (type === 'Move') return move(config,client,controls,signal,beforeAction,check);
   if (key === 'jump') checkJump(client,type);
