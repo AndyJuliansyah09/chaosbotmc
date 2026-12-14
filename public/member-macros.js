@@ -158,9 +158,9 @@
     'Sign opens': signFields,
     'Dialog opens': dialogFields,
     'Player appears': [text('player', 'Nama pemain'), radius],
-    'Player leaves': [text('player', 'Nama pemain'), radius],
+    'Player leaves': [text('player', 'Nama pemain yang keluar dari radius'), radius],
     'Mob appears': [text('entity', 'Entity ID'), radius],
-    'Mob leaves': [text('entity', 'Entity ID'), radius],
+    'Mob leaves': [text('entity', 'Entity ID yang keluar dari radius'), radius],
     'Block in range': [text('block', 'Block ID', '', false), radius],
     'Block broken': [text('block', 'Block ID'), radius],
     'Inventory full': [capacity],
@@ -737,6 +737,9 @@
       case 'World change': return (c.from || 'Dimensi mana saja') + ' → ' + (c.to || 'dimensi mana saja');
       case 'Teleported': return '≥ ' + c.distance + ' blok' + (c.world ? ' · ' + c.world : '');
       case 'Night / day': return c.period === 'Night' ? 'Memasuki malam' : 'Memasuki siang';
+      case 'Block in range': return c.block ? c.block + ' · ' + c.radius + ' blok' : '';
+      case 'Player leaves': return (c.player || 'Semua pemain') + ' · ' + c.radius + ' blok';
+      case 'Mob leaves': return (c.entity || 'Semua mob') + ' · ' + c.radius + ' blok';
       case 'Timer': return 'Setiap ' + (c.seconds % 60 === 0 ? c.seconds / 60 + ' menit' : c.seconds + ' detik') + (c.jitter ? ' + 0–' + c.jitter + ' dtk' : '');
       case 'Schedule': return 'Setiap hari ' + c.time + ' · ' + c.zone;
       case 'Chat message': return c.contains;
@@ -872,7 +875,7 @@
           if (!Number.isFinite(numeric) || (!signed && numeric < lower)) message = caption + ' di luar batas.';
           if (item.config.check === 'Time of day' && ['fromTick','toTick'].includes(key) &&
               (!Number.isInteger(numeric) || numeric < 0 || numeric > 23999)) message = 'Isi tick bulat antara 0 dan 23999.';
-          if (key === 'radius' && item.config.check === 'Block in range' &&
+          if (key === 'radius' && (item.type === 'Block in range' || item.config.check === 'Block in range') &&
               (!Number.isInteger(numeric) || numeric < 1 || numeric > 32)) message = 'Isi radius bulat antara 1 dan 32 blok.';
           if (key === 'radius' && item.config.check === 'Near a spot' && numeric > 128) message = 'Radius maksimum 128 blok.';
           if (key === 'distance' && item.type === 'Teleported' && (numeric < 1 || numeric > 60000000)) {

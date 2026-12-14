@@ -1,22 +1,28 @@
 'use strict';
 
 const appearanceTypes = new Set(['Player appears','Mob appears']);
+const departureTypes = new Set(['Player leaves','Mob leaves']);
+const nearbyTypes = new Set([...appearanceTypes,...departureTypes]);
 const mobTypes = new Set(['mob','animal','hostile','passive','water_creature','ambient','water_ambient','underground_water_creature','axolotls']);
 const mobCategories = new Set(['Hostile mobs','Passive mobs','Neutral mobs','Ambient mobs','Water mobs','Utility mobs','Boss mobs','NPCs']);
 const normalize = value => value.trim().toLowerCase().replace(/^minecraft:/,'');
 const validRadius = radius => Number.isFinite(radius) && radius >= 1 && radius <= 128;
 const validFilter = value => typeof value === 'string' && value.length <= 64;
 
-function validateAppearance(type,config) {
-  const filter = type === 'Player appears' ? config.player : config.entity;
+function isPlayerEvent(type) {
+  return type === 'Player appears' || type === 'Player leaves';
+}
+
+function validateNearby(type,config) {
+  const filter = isPlayerEvent(type) ? config.player : config.entity;
   if (!validRadius(config.radius ?? 16) || (filter != null && !validFilter(filter))) {
     throw Error(type+' · periksa nama dan radius 1–128 blok.');
   }
 }
 
-function matchesAppearance(client,entity,type,config) {
+function matchesNearby(client,entity,type,config) {
   if (!isNearby(client,entity,config.radius ?? 16)) return false;
-  if (type === 'Player appears') {
+  if (isPlayerEvent(type)) {
     return entity.type === 'player' && !!entity.username &&
       entity.username.toLowerCase().includes((config.player ?? '').trim().toLowerCase());
   }
@@ -54,4 +60,4 @@ const entityChecks = new Map(['Entity in view','Entity is gone'].map(check=>[che
   },
 }]));
 
-module.exports = {appearanceTypes,validateAppearance,matchesAppearance,entityChecks};
+module.exports = {appearanceTypes,departureTypes,nearbyTypes,validateNearby,matchesNearby,entityChecks};

@@ -7,10 +7,12 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { isDeepStrictEqual } = require('node:util');
 
 const inventoryChanges = ['Item appears', 'Item disappears'];
-const {appearanceTypes,validateAppearance,matchesAppearance} = require('./macro-nearby');
+const {appearanceTypes,departureTypes,nearbyTypes,validateNearby,matchesNearby} = require('./macro-nearby');
+const blockInRange = require('./macro-world-checks').get('Block in range');
 const {worldEventTypes,dimension,validateWorldEvent,matchesWorldEvent} = require('./macro-world-events');
-const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...appearanceTypes, ...worldEventTypes]);
-const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges, ...appearanceTypes, ...worldEventTypes]);
+const proximityTypes = new Set([...nearbyTypes,'Block in range']);
+const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes]);
+const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Tool durability', 'Window opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes]);
 const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
   bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
@@ -24,23 +26,52 @@ const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
 const validChat = (text,limit = 250) => typeof text === 'string' && text.trim().length > 0 &&
   text.length <= limit && !/[\u0000-\u001f\u007f]/.test(text);
 
-function nearby(client,type,config) {
-  return Object.values(client.entities ?? {}).filter(entity=>matchesAppearance(client,entity,type,config));
+function nearbyKeys(client,type,config) {
+  const keys = new Set();
+  for (const entity of Object.values(client.entities ?? {})) {
+    if (matchesNearby(client,entity,type,config)) keys.add(entity.uuid || entity);
+  }
+  return keys;
 }
 
-function appearanceStillRelevant(job) {
+function proximityTransition(current,previous,leaving) {
+  if (!previous) return [];
+  const [before,after] = leaving ? [current,previous] : [previous,current];
+  return [...after].filter(key=>!before.has(key));
+}
+
+function proximityStillRelevant(job) {
+  const {proximity} = job.payload;
   const {type,config} = job.macro.trigger;
-  return nearby(job.session.bot,type,config).some(entity=>job.payload.appeared.includes(entity));
+  const client = job.session.bot;
+  if (type === 'Block in range') return blockInRange.test(config,client);
+  const inside = nearbyKeys(client,type,config);
+  const leaving = departureTypes.has(type);
+  return proximity.some(key=>inside.has(key) !== leaving);
+}
+
+function proximityChangedMessage(type) {
+  if (type === 'Block in range') return 'Blok pemicu sudah tidak berada dalam radius.';
+  if (departureTypes.has(type)) return 'Entitas pemicu sudah kembali ke dalam radius.';
+  return 'Entitas pemicu sudah tidak berada dalam radius.';
 }
 
 function checkStateStops(job) {
   if (!job || job.controller.signal.aborted) return;
   const client = job.session.bot;
   if (!client) return;
-  for (const {type,config} of job.macro.stops) {
+  for (const {id,type,config} of job.macro.stops) {
+    let left = false;
+    if (departureTypes.has(type)) {
+      const current = nearbyKeys(client,type,config);
+      const previous = job.departureStops.get(id);
+      job.departureStops.set(id,current);
+      left = proximityTransition(current,previous,true).length > 0;
+    }
     if ((type === 'Inventory full' && inventoryFull(client,config)) ||
+        left || (type === 'Block in range' && blockInRange.test(config,client)) ||
         (appearanceTypes.has(type) && Object.values(client.entities ?? {}).some(entity=>
-          matchesAppearance(client,entity,type,config)))) {
+          matchesNearby(client,entity,type,config)))) {
       job.controller.abort('Kondisi stop · '+type);
       return;
     }
@@ -84,7 +115,10 @@ function validate(macro,{allowCut = false} = {}) {
     if (node.type === 'Inventory full') validateInventoryFull(c);
     if (inventoryChanges.includes(node.type)) validateInventoryEvent(c);
     if (node.type === 'Window opens') validateWindowFilters(c);
-    if (appearanceTypes.has(node.type)) validateAppearance(node.type,c);
+    if (nearbyTypes.has(node.type)) validateNearby(node.type,c);
+    if (node.type === 'Block in range' && !blockInRange.valid(c)) {
+      throw Error('Block in range · isi Block ID dan radius bulat 1–32 blok.');
+    }
     if (worldEventTypes.includes(node.type)) validateWorldEvent(node.type,c);
     if (node.type === 'Damaged' && !finite(c.damage,0,2048)) throw Error('Batas damage tidak valid.');
     if (node.type === 'Player joins' && c.player != null && (typeof c.player !== 'string' || c.player.length > 64)) {
@@ -198,7 +232,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     for (const entry of attached.values()) {
       entry.full.delete(key);
       entry.timers.delete(key);
-      entry.nearby.delete(key);
+      entry.proximity.delete(key);
     }
     db.prepare('DELETE FROM macro_trigger_state WHERE owner=? AND macro=?').run(owner,id);
   }
@@ -253,15 +287,23 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     if (seconds) storeCooldown.run(...identity,now+seconds*1000);
     return enqueue(owner,macro,bot,'Auto',payload);
   }
-  function sampleAppearance(entry,owner,macro,bot,baseline = false) {
+  function sampleProximity(entry,owner,macro,bot,blockSamples = new Map()) {
     const key = keyOf(owner,macro.id);
     const {type,config} = macro.trigger;
-    const current = nearby(entry.session.bot,type,config);
-    const previous = entry.nearby.get(key);
-    entry.nearby.set(key,new Set(current));
-    if (!previous || baseline) return;
-    const appeared = current.filter(entity=>!previous.has(entity));
-    if (appeared.length) enqueueAuto(owner,macro,bot,{appeared});
+    const client = entry.session.bot;
+    const previous = entry.proximity.get(key);
+    if (type === 'Block in range') {
+      const filterKey = JSON.stringify([config.block.trim().toLowerCase().replace(/^minecraft:/,''),config.radius]);
+      if (!blockSamples.has(filterKey)) blockSamples.set(filterKey,blockInRange.test(config,client));
+      const current = blockSamples.get(filterKey);
+      entry.proximity.set(key,current);
+      if (current && previous === false) enqueueAuto(owner,macro,bot,{proximity:true});
+      return;
+    }
+    const current = nearbyKeys(client,type,config);
+    entry.proximity.set(key,current);
+    const proximity = proximityTransition(current,previous,departureTypes.has(type));
+    if (proximity.length) enqueueAuto(owner,macro,bot,{proximity});
   }
   function attach(bot) {
     const session = bot.session;
@@ -280,12 +322,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (online(bot,session)) dispatch(bot,type,payload);
     });
     session.stopMacros = () => {
-      entry.nearby.clear();
+      entry.proximity.clear();
       pendingWorld = null;
       interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
       return running.get(bot)?.done;
     };
-    const entry = {session, full:new Map(), timers:new Map(), nearby:new Map(), remove() {
+    const entry = {session, full:new Map(), timers:new Map(), proximity:new Map(), remove() {
       delete session.stopMacros;
       inventory?.close();
       for (const [emitter,name,action] of listeners) emitter.removeListener(name,action);
@@ -308,7 +350,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('death', () => {
       entry.dead = true;
-      entry.nearby.clear();
+      entry.proximity.clear();
       period = null;
       pendingWorld = null;
       interrupt(bot,'Bot mati.');
@@ -322,6 +364,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     });
     on('respawn', () => {
       entry.awaitingPosition = true;
+      entry.proximity.clear();
       period = null;
       interrupt(bot,'Bot berpindah lokasi saat respawn.',job =>
         !(entry.dead && job.mode === 'Auto' && job.macro.trigger.type === 'Death'));
@@ -336,7 +379,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (!to || from === to) return;
       currentDimension = to;
       if (!from) return;
-      entry.nearby.clear();
+      entry.proximity.clear();
       period = null;
       entry.awaitingPosition = !!client._client;
       const payload = {from,to};
@@ -380,7 +423,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     on('entitySpawn', entity => {
       const active = running.get(bot);
       const stop = active?.macro.stops.find(({type,config}) =>
-        appearanceTypes.has(type) && matchesAppearance(client,entity,type,config));
+        appearanceTypes.has(type) && matchesNearby(client,entity,type,config));
       if (stop) {
         active.controller.abort('Kondisi stop · '+stop.type);
       }
@@ -412,21 +455,22 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       const entry = attached.get(bot) || attach(bot);
       if (entry.ended || entry.dead || entry.awaitingPosition) continue;
       if (bot.session.manual) {
-        entry.nearby.clear();
+        entry.proximity.clear();
         interrupt(bot,'Kontrol manual mengambil alih.');
         continue;
       }
       if (running.has(bot) || queues.has(bot)) interrupt(bot,'Akses bot dicabut.',job=>!access(job.owner,bot));
       const active = running.get(bot);
       checkStateStops(active);
-      const appearanceKeys = new Set();
+      const proximityKeys = new Set();
+      const blockSamples = new Map();
       for (const {owner,macro,version,schedule} of definitions) {
         if (!macro?.auto || !assigned(owner,macro,bot)) continue;
         const {type,config:c} = macro.trigger;
         const key = keyOf(owner,macro.id);
-        if (appearanceTypes.has(type)) {
-          appearanceKeys.add(key);
-          sampleAppearance(entry,owner,macro,bot);
+        if (proximityTypes.has(type)) {
+          proximityKeys.add(key);
+          sampleProximity(entry,owner,macro,bot,blockSamples);
         } else if (type === 'Inventory full') {
           const full = inventoryFull(entry.session.bot,c);
           let prior = entry.full.get(key);
@@ -450,7 +494,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           }
         }
       }
-      for (const key of entry.nearby.keys()) if (!appearanceKeys.has(key)) entry.nearby.delete(key);
+      for (const key of entry.proximity.keys()) if (!proximityKeys.has(key)) entry.proximity.delete(key);
       pump(bot);
     }
   }
@@ -494,10 +538,11 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         complete(job,'Interrupted','Inventory sudah tidak penuh.');
         continue;
       }
-      if (job.payload.appeared && !appearanceStillRelevant(job)) {
-        complete(job,'Interrupted','Entitas pemicu sudah tidak berada dalam radius.');
+      if (job.payload.proximity && !proximityStillRelevant(job)) {
+        complete(job,'Interrupted',proximityChangedMessage(job.macro.trigger.type));
         continue;
       }
+      job.departureStops = new Map();
       running.set(bot,job);
       job.done = execute(job).finally(() => {
         running.delete(bot);
@@ -517,7 +562,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     const chatVars = new Set();
     let dispatched = 0;
     let pendingFull = job.mode === 'Auto' && macro.trigger.type === 'Inventory full';
-    let pendingAppearance = !!job.payload.appeared;
+    let pendingProximity = !!job.payload.proximity;
     let gui, mining;
     const condition = config => evaluate(config,session.bot,vars);
     function stepLog(message) {
@@ -541,12 +586,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         controller.abort('Inventory sudah tidak penuh.');
         controller.signal.throwIfAborted();
       }
-      if (pendingAppearance && !appearanceStillRelevant(job)) {
-        controller.abort('Entitas pemicu sudah tidak berada dalam radius.');
+      if (pendingProximity && !proximityStillRelevant(job)) {
+        controller.abort(proximityChangedMessage(macro.trigger.type));
         controller.signal.throwIfAborted();
       }
       pendingFull = false;
-      pendingAppearance = false;
+      pendingProximity = false;
     }
     async function run(list) {
       for (const node of list) {
@@ -710,7 +755,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         const previous = definitions.find(row=>row.owner === owner && row.id === body.id)?.macro;
         write.run(owner,body.id,version,JSON.stringify(macro));
         reload();
-        const appearanceChanged = previous?.auto !== macro.auto || !isDeepStrictEqual(previous?.trigger,macro.trigger) ||
+        const proximityChanged = previous?.auto !== macro.auto || !isDeepStrictEqual(previous?.trigger,macro.trigger) ||
           !isDeepStrictEqual(previous?.assignment,macro.assignment);
         if (current) {
           const changed = ['steps','stops','assignment','trigger'].some(key => !isDeepStrictEqual(previous?.[key],macro[key]));
@@ -724,11 +769,11 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
             }
           } else if (!macro.auto) stop(owner,body.id,null,'Auto');
         }
-        if (appearanceChanged && appearanceTypes.has(macro.trigger.type)) {
+        if (proximityChanged && proximityTypes.has(macro.trigger.type)) {
           for (const [bot,entry] of attached) {
-            entry.nearby.delete(keyOf(owner,macro.id));
+            entry.proximity.delete(keyOf(owner,macro.id));
             if (macro.auto && online(bot,entry.session) && !entry.session.manual && assigned(owner,macro,bot)) {
-              sampleAppearance(entry,owner,macro,bot,true);
+              sampleProximity(entry,owner,macro,bot);
             }
           }
         }
