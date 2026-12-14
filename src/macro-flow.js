@@ -5,6 +5,7 @@ const { matchesWindow,validateWindowFilters } = require('./macro-gui');
 const { heldItem,remainingDurability,validateMining } = require('./macro-mining');
 const {validateStill} = require('./macro-motion');
 const {validateSign,matchesSign} = require('./macro-sign');
+const {validateDialog,matchesDialog} = require('./macro-dialog');
 const worldChecks = require('./macro-world-checks');
 const {entityChecks} = require('./macro-nearby');
 
@@ -64,6 +65,7 @@ function inventoryFull(client, config) {
 }
 
 function validateCheck(config) {
+  if (config.check === 'Dialog is open') return validateDialog(config);
   if (config.check === 'Sign is open') return validateSign(config);
   if (config.check === 'Bot is still') return validateStill(config);
   const {check,hp,variable,operator,item,slot} = config;
@@ -139,6 +141,7 @@ function interpolate(value, variables, onReference) {
 }
 
 function evaluate(config, client, variables, motion, sign) {
+  if (config.check === 'Dialog is open') return matchesDialog(config,client.macroDialog?.read());
   if (config.check === 'Sign is open') return matchesSign(config,sign?.read());
   if (config.check === 'Bot is still') return motion?.still(config) === true;
   const {check,slot} = config;

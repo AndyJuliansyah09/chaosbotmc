@@ -11,11 +11,13 @@ const {appearanceTypes,departureTypes,nearbyTypes,validateNearby,matchesNearby} 
 const blockInRange = require('./macro-world-checks').get('Block in range');
 const {validateStill,createMotionHistory} = require('./macro-motion');
 const {validateSign,matchesSign,createSignTracker,writeSign} = require('./macro-sign');
+const {validateDialog,matchesDialog} = require('./macro-dialog');
+const {serverBlockPackets,validateBlockBroken,matchesBlockBroken,observeBlockBreaks} = require('./macro-block-events');
 const stateTriggerTypes = new Set(['Bot stops moving','Tool durability']);
 const {worldEventTypes,dimension,validateWorldEvent,matchesWorldEvent} = require('./macro-world-events');
 const proximityTypes = new Set([...nearbyTypes,'Block in range']);
-const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', 'Sign opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
-const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', 'Sign opens', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
+const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', 'Sign opens', 'Dialog opens', 'Block broken', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
+const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', 'Sign opens', 'Dialog opens', 'Block broken', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
 const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
   bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
@@ -138,6 +140,8 @@ function validate(macro,{allowCut = false} = {}) {
     if (inventoryChanges.includes(node.type)) validateInventoryEvent(c);
     if (node.type === 'Window opens') validateWindowFilters(c);
     if (node.type === 'Sign opens') validateSign(c);
+    if (node.type === 'Dialog opens') validateDialog(c);
+    if (node.type === 'Block broken') validateBlockBroken(c);
     if (nearbyTypes.has(node.type)) validateNearby(node.type,c);
     if (node.type === 'Block in range' && !blockInRange.valid(c)) {
       throw Error('Block in range · isi Block ID dan radius bulat 1–32 blok.');
@@ -299,6 +303,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     type === 'Player joins' ? matches(payload.player,node.config.player?.trim()) :
     type === 'Window opens' ? matchesWindow(payload.window,node.config) :
     type === 'Sign opens' ? matchesSign(node.config,payload.sign) :
+    type === 'Dialog opens' ? matchesDialog(node.config,payload.dialog) :
+    type === 'Block broken' ? matchesBlockBroken(node.config,payload.blocks) :
     worldEventTypes.includes(type) ? matchesWorldEvent(type,node.config,payload) :
     inventoryChanges.includes(type) ? payload.item === itemName(node.config.item) && payload.amount >= (node.config.amount ?? 1) : true
   );
@@ -308,7 +314,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     if (checkStops && active?.macro.stops.some(stop => eventMatch(stop,type,payload))) active.controller.abort('Kondisi stop · ' + type);
     for (const {owner, macro} of definitions) {
       if (!macro?.auto || !assigned(owner,macro,bot) || !eventMatch(macro.trigger,type,payload)) continue;
-      if (['Window opens','Sign opens'].includes(type) && active?.owner === owner && active.macro.id === macro.id) continue;
+      if (['Window opens','Sign opens','Dialog opens'].includes(type) && active?.owner === owner && active.macro.id === macro.id) continue;
       enqueueAuto(owner,macro,bot,payload);
     }
   }
@@ -368,9 +374,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     const inventory = client.inventory?.items && observeInventory(client.inventory,(type,payload) => {
       if (online(bot,session)) dispatch(bot,type,payload);
     });
+    const blocks = observeBlockBreaks(client,blocks=>dispatch(bot,'Block broken',{blocks}));
     session.stopMacros = () => {
       entry.samples.clear();
       entry.sign.clear();
+      client.macroDialog?.clear();
+      blocks.clear();
       resetMotion(bot,entry);
       pendingWorld = null;
       interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
@@ -401,6 +410,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     on('death', () => {
       entry.dead = true;
       entry.sign.clear();
+      blocks.clear();
       entry.samples.clear();
       resetMotion(bot,entry);
       period = null;
@@ -417,6 +427,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     on('respawn', () => {
       entry.awaitingPosition = true;
       entry.sign.clear();
+      blocks.clear();
       entry.samples.clear();
       resetMotion(bot,entry);
       period = null;
@@ -434,6 +445,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       currentDimension = to;
       if (!from) return;
       entry.sign.clear();
+      client.macroDialog?.clear();
+      blocks.clear();
       entry.samples.clear();
       resetMotion(bot,entry);
       period = null;
@@ -455,6 +468,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (previous && next !== previous) dispatch(bot,'Night / day',{period:next});
     });
     if (client._client) {
+      for (const name of serverBlockPackets) {
+        on(name,blocks.begin,client._client,true);
+        on(name,blocks.flush,client._client);
+      }
       // Mineflayer's signOpen event omits the front/back bit from the protocol.
       on('open_sign_entity',packet=>{
         if (!online(bot,session) || session.manual) return;
@@ -487,7 +504,16 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       entry.sign.clear();
       if (window === client.currentWindow && online(bot,session)) dispatch(bot,'Window opens',{window});
     });
-    on('blockUpdate',(oldBlock,newBlock)=>entry.sign.blockChanged(oldBlock,newBlock));
+    on('macroDialogOpen',dialog=>{
+      entry.sign.clear();
+      if (!session.manual) dispatch(bot,'Dialog opens',{dialog});
+      else client.macroDialog?.clear();
+    });
+    on('blockUpdate',(oldBlock,newBlock)=>{
+      entry.sign.blockChanged(oldBlock,newBlock);
+      blocks.observe(oldBlock,newBlock);
+    });
+    on('chunkColumnUnload',blocks.clear);
     on('playerJoined', player => dispatch(bot,'Player joins',{player:player.username}));
     on('entitySpawn', entity => {
       const active = running.get(bot);
@@ -525,6 +551,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (entry.ended || entry.dead || entry.awaitingPosition) continue;
       if (bot.session.manual) {
         entry.sign.clear();
+        entry.session.bot.macroDialog?.clear();
         entry.samples.clear();
         resetMotion(bot,entry);
         interrupt(bot,'Kontrol manual mengambil alih.');
@@ -625,6 +652,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         complete(job,'Interrupted','Editor papan tanda pemicu sudah berganti atau ditutup.');
         continue;
       }
+      if (job.payload.dialog && job.session.bot.macroDialog?.read() !== job.payload.dialog) {
+        complete(job,'Interrupted','Dialog pemicu sudah berganti atau ditutup.');
+        continue;
+      }
       if (job.payload.stateEdge && stateTriggerValue(job.macro.trigger.type,job.macro.trigger.config,job.session.bot,job.motion) !== true) {
         complete(job,'Interrupted',stateChangedMessage(job.macro.trigger.type));
         continue;
@@ -653,6 +684,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     let gui, mining, controls;
     let pendingStateEdge = !!job.payload.stateEdge;
     let pendingSign = job.payload.sign;
+    let pendingDialog = job.payload.dialog;
     const condition = config => evaluate(config,session.bot,vars,job.motion,job.sign);
     function stepLog(message) {
       job.log.push(message);
@@ -687,11 +719,16 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         controller.abort('Editor papan tanda pemicu sudah berganti atau ditutup.');
         controller.signal.throwIfAborted();
       }
+      if (pendingDialog && session.bot.macroDialog?.read() !== pendingDialog) {
+        controller.abort('Dialog pemicu sudah berganti atau ditutup.');
+        controller.signal.throwIfAborted();
+      }
       if (!consume) return;
       pendingFull = false;
       pendingProximity = false;
       pendingStateEdge = false;
       pendingSign = undefined;
+      pendingDialog = undefined;
     }
     async function run(list) {
       for (const node of list) {

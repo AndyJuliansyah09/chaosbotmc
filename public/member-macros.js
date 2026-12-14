@@ -140,13 +140,13 @@
   const world = text('world', 'Dimension ID');
   const windowFields = [text('windowType', 'Jenis window'), text('title', 'Judul window')];
   const signFields = [...pos, choice('side', 'Sisi', 'Front', 'Back')];
-  const dialogFields = [text('dialogKind', 'Jenis dialog'), text('dialogId', 'ID dialog'), text('title', 'Judul dialog')];
+  const dialogFields = [text('dialogKind', 'Jenis dialog (contoh minecraft:notice)'), text('dialogId', 'ID dialog dari registry'), text('title', 'Judul dialog')];
   const capacity = choice('capacity', 'Kapasitas', 'No empty slot', 'No room for item');
   const target = text('target', 'Target');
   const checkField = ['check', 'Kondisi', catalog.if, 'Health is low'];
   const repeatChecks = ['Health is low', 'A variable', 'Inventory full', 'Has an item', 'Item is gone',
     'Slot holds item', 'Slot is empty', 'Tool is worn', 'Window is open', 'Window slot holds item', 'Window slot is empty',
-    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone', 'Bot is still', 'Sign is open'];
+    'Player is online', 'Near a spot', 'In a world', 'Time of day', 'Block in range', 'Entity in view', 'Entity is gone', 'Bot is still', 'Sign is open', 'Dialog is open'];
 
   Object.assign(fields, {
     'World change': [text('from', 'Dimensi asal'), text('to', 'Dimensi tujuan')],
@@ -162,7 +162,7 @@
     'Mob appears': [text('entity', 'Entity ID'), radius],
     'Mob leaves': [text('entity', 'Entity ID yang keluar dari radius'), radius],
     'Block in range': [text('block', 'Block ID', '', false), radius],
-    'Block broken': [text('block', 'Block ID'), radius],
+    'Block broken': [text('block', 'Block ID sebelum berubah menjadi udara'), radius],
     'Inventory full': [capacity],
     'Item appears': [item, amount],
     'Item disappears': [item, amount],

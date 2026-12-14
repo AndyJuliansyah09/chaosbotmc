@@ -8,6 +8,7 @@ const { attachResourceIcons } = require('./resource-icons');
 const { formatMinecraftChat, isPublicMinecraftChat } = require('./minecraft-chat');
 const { attachTab, attachWatch } = require('./monitor');
 const { startFishing } = require('./fishing');
+const {installMacroDialog} = require('./macro-dialog');
 const { goToSurvival } = require('./lobby');
 
 const observeBase = require('./base-watch');
@@ -73,6 +74,7 @@ class Session {
         },
       } : {}),
       version: server.version || undefined,
+      plugins: {macroDialog:installMacroDialog},
       viewDistance: this.inst.viewDistance(),
       hideErrors: true,
       checkTimeoutInterval: 60000,

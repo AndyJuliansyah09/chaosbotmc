@@ -309,6 +309,14 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   events.clickWall = present=>client.write('block_change',{
     location:new Vec3(1,65,1),type:present?stoneState:0,
   });
+  events.changeBlock = (location,name)=>client.write('block_change',{
+    location,type:game.blocksByName[name].defaultState,
+  });
+  events.multiBlocks = (changes)=>client.write('multi_block_change',{
+    chunkCoordinates:{x:0,y:4,z:0},
+    records:changes.map(([x,y,z,name])=>(game.blocksByName[name].defaultState<<12)|(x<<8)|(z<<4)|(y-64)),
+  });
+  events.unloadBlocks = ()=>client.write('unload_chunk',{chunkX:0,chunkZ:0});
   let teleportId = 1;
   events.teleport = (x,y=64,z=.5,flags=0) => client.write('position',{
     x,y,z,yaw:0,pitch:0,flags,teleportId:++teleportId,
