@@ -22,7 +22,8 @@ function normalize(raw) {
     grief: Object.assign({ minStart: 3, intervalSec: 30, closeSec: 60 }, raw.grief),
     alerts: Object.assign({ reAlertMin: 360 }, raw.alerts),
     summary: Object.assign({ enabled: true, time: '21:00' }, raw.summary),
-    members: Object.assign({ enabled: false, publicPort: 0, publicUrl: '', backendUrl: '', maxPerMember: 2, maxBots: 4, accounts: [] }, raw.members),
+    members: Object.assign({ enabled: false, publicPort: 0, publicUrl: '', backendUrl: '', maxPerMember: 2, maxBots: 10, maxElyBots: 10, accounts: [] }, raw.members),
+    ely: raw.ely || {},
     bots: [],
   };
   if (!['127.0.0.1', '::1', 'localhost'].includes(cfg.dashboard.host)) cfg.dashboard.host = '127.0.0.1';
@@ -47,7 +48,7 @@ function normalize(raw) {
     names.add(name);
     cfg.bots.push(normalizeBot(b, name));
   });
-  for (const k of ['maxPerMember', 'maxBots']) {
+  for (const k of ['maxPerMember', 'maxBots','maxElyBots']) {
     if (!Number.isSafeInteger(cfg.members[k]) || cfg.members[k] < 1) throw new Error('members.' + k + ' harus bilangan positif');
   }
   if (!Array.isArray(cfg.members.accounts)) throw new Error('members.accounts harus array');
@@ -67,6 +68,7 @@ function normalizeBot(b, name) {
       profileName: auth === 'microsoft' && /^[A-Za-z0-9_]{1,16}$/.test(b.profileName ?? '') ? b.profileName : undefined,
       password: b.password || '',
       passwordEnc: b.passwordEnc || '',
+      ely: b.ely===true, proxy: b.proxy ?? undefined,
       owner: b.owner || '',
       temporary: b.temporary === true,
       mode: Object.hasOwn(MODES, b.mode) ? b.mode : 'eco',

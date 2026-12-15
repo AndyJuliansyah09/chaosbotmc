@@ -12,7 +12,7 @@ if (!backend || backend.protocol !== 'https:' || backend.href !== backend.origin
 }
 
 const assets = [
-  'glass.css', 'home.js', 'minecraft-chat.js', 'member-chat.js',
+  'utility.js','utility.css','glass.css', 'home.js', 'minecraft-chat.js', 'member-chat.js',
   'minimap.js', 'member-route.js', 'member-modules.js',
   'member-macros.js', 'member-macros.css', 'member-login.js',
   'gokil-icon.png', 'terrain-atlas.png', 'macro-icons.svg',

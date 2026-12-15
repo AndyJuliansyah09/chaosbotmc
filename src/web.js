@@ -57,6 +57,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
   const MEMBER_LOGIN = page('member-login.html');
   const LOGIN = page('login.html');
   const assets = new Map([
+    ['utility.js','text/javascript; charset=utf-8'], ['utility.css','text/css; charset=utf-8'],
     ['glass.css', 'text/css; charset=utf-8'],
     ['member-route.js', 'text/javascript; charset=utf-8'],
     ['minecraft-chat.js', 'text/javascript; charset=utf-8'],
@@ -181,6 +182,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     'GET /api/member/macros', 'POST /api/member/macros',
     'GET /api/member/status', 'GET /api/member/home', 'GET /api/member/home-map', 'GET /api/member/area-map',
     'GET /api/member/chat', 'GET /api/member/public-chat', 'GET /api/member/bot', 'POST /api/member/add',
+    'GET /api/member/utility','POST /api/member/utility',
     'GET /api/member/death-notify', 'POST /api/member/death-notify',
     'POST /api/member/chat', 'POST /api/member/control', 'POST /api/member/delete',
   ]);
@@ -191,7 +193,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     return manager.list.map(instance => {
       const { name, state, health, food } = instance.status();
       const session = instance.session;
-      const ready = !!(session?.booted && !session.dead && session.bot?.entity?.position);
+      const ready = !instance.cfg?.ely && !!(session?.booted && !session.dead && session.bot?.entity?.position);
       const hotbar = ready && session.bot.inventory ? {
         selected: session.bot.quickBarSlot,
         items: hotbarItems(session, (version, item) => {
@@ -206,7 +208,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
   async function sendAreaMap(res, name, actor, homeView) {
     const instance = manager.get(name);
     const owner = !!instance && !!actor && members.owns(actor, instance);
-    if (!instance || (!homeView && !owner)) return json(res, 404, { error:'Bot tidak ditemukan.' });
+    if (!instance || (instance.cfg?.ely && !owner) || (!homeView && !owner)) return json(res, 404, { error:'Bot tidak ditemukan.' });
     const session = instance.session;
     const live = session?.bot;
     if (!session?.booted || session.dead) return json(res, 409, { error:'Peta tersedia saat bot terhubung.' });
@@ -419,6 +421,10 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
           return json(res,400,{error:error.message});
         }
       }
+      if(route==='GET /api/member/utility'){
+        const panel=members.subscriptions.panel(members.account(actor.id));
+        return json(res,200,{panel,ely:manager.ely.snapshot(actor,url.searchParams.get('page'),url.searchParams.has('map'))});
+      }
       if (route === 'GET /api/member/death-notify') return json(res, 200, members.deathSettings(actor));
       if (route === 'GET /api/member/home') {
         return json(res, 200, { ...serverHome(members.list(actor)), fleet: homeFleet() });
@@ -432,7 +438,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
           maxBots: members.settings.maxBots,
           maxPerMember: members.settings.maxPerMember,
           profile: actor.admin ? undefined : { id: actor.id, premium: !!members.account(actor.id)?.premium },
-          accounts: actor.admin ? members.settings.accounts.map(({ id, enabled, premium, whatsappAdmin }) => ({ id, enabled, premium, whatsappAdmin })) : undefined,
+          accounts: actor.admin ? members.settings.accounts.map(({ id, enabled, premium, whatsappAdmin, aliases }) => ({ id, enabled, premium, whatsappAdmin, aliases })) : undefined,
           bots: members.list(actor).map((bot) => {
             const { username, ...status } = bot.status();
             let panel;
@@ -494,6 +500,19 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
       const b = await readBody(req).catch(() => null);
       if (!b || !sessionFor(cookieOf(req))) return json(res, 400, { error: 'Permintaan tidak valid.' });
       try {
+        if(route==='POST /api/member/utility'){
+          if(b.action==='subscribe'){
+            members.setNotifyPlayer(members.account(actor.id),'online',b.player,b.on);
+            return json(res,200,{message:'Langganan kamu diperbarui.'});
+          }
+          if(b.action==='enroll'){
+            manager.ely.enroll(actor,b.name,b.on);
+            return json(res,200,{message:'Mode pekerjaan disimpan.'});
+          }
+          if(b.action==='command' && typeof b.command==='string' && b.command.length<=250)
+            return json(res,200,{message:manager.ely.command(actor,b.command)});
+          throw Error('Aksi tidak dikenali.');
+        }
         if (route === 'POST /api/member/death-notify') {
           if (Object.hasOwn(b, 'enabled') && !actor.admin) return json(res, 403, { error: 'Khusus admin.' });
           return json(res, 200, members.updateDeath(actor, b));
@@ -520,6 +539,15 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
         }
         if (route === 'POST /api/member/control') {
           const instance=manager.get(b.name);
+          if(instance?.cfg.ely&&members.owns(actor,instance)&&b.action!=='start'){
+            if(b.action==='stop' && !instance.wantRun)return json(res,200,{state:'stopped'});
+            if(b.action==='stop' && instance.session?.bot?.entity?.onGround && ['IDLE','SAFE_STOP','PAUSE'].includes(manager.ely.unit(instance).phase)){
+              manager.ely.command(actor,'stop '+instance.name);
+              instance.stop();
+              return json(res,200,{state:'stopped'});
+            }
+            throw Error('Lakukan Safe Stop di Utility dan tunggu sampai mendarat.');
+          }
           if (instance?.cfg.auth==='microsoft' && members.owns(actor,instance) && (!actor.admin || !instance.cfg.owner)) {
             if (b.action==='unlink') {
               instance.stop();
@@ -600,6 +628,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
       if (url.pathname === '/api/bot') {
         const inst = manager.get(b.bot);
         if (!inst) return json(res, 404, { error: 'bot tidak ada' });
+        if(inst.cfg.ely && b.action!=='start')return json(res,400,{error:'Kelola ElyBot di Utility.'});
         switch (b.action) {
           case 'start': inst.attempts = 0; inst.start(0); break;
           case 'stop': inst.stop(); break;

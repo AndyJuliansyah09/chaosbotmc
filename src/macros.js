@@ -19,7 +19,7 @@ const {worldEventTypes,dimension,validateWorldEvent,matchesWorldEvent} = require
 const proximityTypes = new Set([...nearbyTypes,'Block in range']);
 const events = new Set(['Join', 'Timer', 'Schedule', 'Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', 'Sign opens', 'Dialog opens', 'Block broken', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
 const stopEvents = new Set(['Death', 'Damaged', 'Chat message', 'Player joins', 'Inventory full', 'Window opens', 'Sign opens', 'Dialog opens', 'Block broken', ...inventoryChanges, ...proximityTypes, ...worldEventTypes, ...stateTriggerTypes]);
-const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
+const ready = bot => !bot.cfg?.ely && bot.session?.booted && !bot.session.dead && bot.session.bot?.entity &&
   bot.session.bot.health > 0 && bot.session.bot.isAlive !== false;
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const matches = (value, filter) => String(value ?? '').toLowerCase().includes(String(filter ?? '').toLowerCase());
