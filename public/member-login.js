@@ -21,7 +21,7 @@ login.addEventListener('submit', async event => {
   submit.disabled = true;
   error.textContent = '';
   try {
-    const response = await fetch('/api/member-login', {
+    const response = await BotMCTransport.fetch('/api/member-login', {
       method: 'POST',
       headers: {'content-type':'application/json','x-requested-with':'dash'},
       body: JSON.stringify({token}),

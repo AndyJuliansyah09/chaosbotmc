@@ -22,13 +22,23 @@ function normalize(raw) {
     grief: Object.assign({ minStart: 3, intervalSec: 30, closeSec: 60 }, raw.grief),
     alerts: Object.assign({ reAlertMin: 360 }, raw.alerts),
     summary: Object.assign({ enabled: true, time: '21:00' }, raw.summary),
-    members: Object.assign({ enabled: false, publicPort: 0, publicUrl: '', maxPerMember: 2, maxBots: 4, accounts: [] }, raw.members),
+    members: Object.assign({ enabled: false, publicPort: 0, publicUrl: '', backendUrl: '', maxPerMember: 2, maxBots: 4, accounts: [] }, raw.members),
     bots: [],
   };
   if (!['127.0.0.1', '::1', 'localhost'].includes(cfg.dashboard.host)) cfg.dashboard.host = '127.0.0.1';
   const port = cfg.members.publicPort;
   if (!Number.isInteger(port) || port < 0 || port > 65535 || (port && port === Number(cfg.dashboard.port))) {
     throw new Error('members.publicPort harus 0 atau port berbeda dari dashboard.port.');
+  }
+  if (cfg.members.enabled && cfg.members.backendUrl) {
+    const frontend = URL.parse(cfg.members.publicUrl);
+    const backend = URL.parse(cfg.members.backendUrl);
+    const parent = url => url.hostname.split('.').slice(1).join('.');
+    const valid = url => url && url.protocol === 'https:' && url.href === url.origin + '/' && !url.port;
+    if (!valid(frontend) || !valid(backend) || frontend.origin === backend.origin ||
+        !parent(frontend).includes('.') || parent(frontend) !== parent(backend)) {
+      throw new Error('Untuk frontend terpisah, gunakan dua subdomain HTTPS dari domain yang sama.');
+    }
   }
   const names = new Set();
   (raw.bots || []).forEach((b, i) => {

@@ -58,6 +58,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
   const LOGIN = page('login.html');
   const assets = new Map([
     ['glass.css', 'text/css; charset=utf-8'],
+    ['member-route.js', 'text/javascript; charset=utf-8'],
     ['minecraft-chat.js', 'text/javascript; charset=utf-8'],
     ['member-chat.js', 'text/javascript; charset=utf-8'],
     ['macro-icons.svg','image/svg+xml'], ['member-modules.js','text/javascript; charset=utf-8'],
@@ -184,6 +185,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     'POST /api/member/chat', 'POST /api/member/control', 'POST /api/member/delete',
   ]);
   const publicOrigin = members.settings.enabled ? new URL(members.settings.publicUrl).origin : null;
+  const backendOrigin = members.settings.enabled && members.settings.backendUrl ? new URL(members.settings.backendUrl).origin : publicOrigin;
 
   function homeFleet() {
     return manager.list.map(instance => {
@@ -248,9 +250,28 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
       return json(res, 403, { error: 'Gunakan akses admin privat.' });
     }
     if (publicOnly) {
+      const splitApi = backendOrigin !== publicOrigin && url.pathname.startsWith('/api/');
+      if (splitApi) {
+        res.setHeader('Vary', 'Origin');
+        if (req.headers.origin === publicOrigin) {
+          res.setHeader('Access-Control-Allow-Origin', publicOrigin);
+          res.setHeader('Access-Control-Allow-Credentials', 'true');
+        }
+        if (req.method === 'OPTIONS') {
+          const method = req.headers['access-control-request-method'];
+          if (req.headers.origin !== publicOrigin || !publicEndpoints.has(method + ' ' + url.pathname)) {
+            return json(res, 403, { error: 'Akses lintas origin ditolak.' });
+          }
+          res.writeHead(204, headers({
+            'Access-Control-Allow-Methods': method,
+            'Access-Control-Allow-Headers': 'Content-Type, X-Requested-With',
+          }));
+          return res.end();
+        }
+      }
       const page = req.method === 'GET' && (publicPages.has(url.pathname) || url.pathname.startsWith('/assets/') || url.pathname.startsWith(LIVE));
       if (!page && !publicEndpoints.has(route)) return json(res, 404, { error: 'not found' });
-      if (!page && req.method === 'POST' && route !== 'POST /hooks/waha' && req.headers.origin !== publicOrigin) {
+      if (!page && req.method === 'POST' && route !== 'POST /hooks/waha' && req.headers.origin !== publicOrigin && req.headers.origin !== backendOrigin) {
         return json(res, 403, { error: 'Akses melalui alamat HTTPS BotMC.' });
       }
     }
@@ -289,7 +310,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     const candidate = sessionFor(cookieOf(req));
     const actor = publicOnly && candidate?.admin ? null : candidate;
     if (req.method === 'GET' && (route === 'GET /hd' || route === 'GET /viewer' || url.pathname.startsWith(LIVE))) {
-      if (!actor) { res.writeHead(303, headers({ Location: publicOnly ? '/bot-login' : '/' })); return res.end(); }
+      if (!actor) { res.writeHead(303, headers({ Location: publicOnly ? (backendOrigin !== publicOrigin ? publicOrigin + '/bot-login' : '/bot-login') : '/' })); return res.end(); }
       if (route === 'GET /hd' || (route === 'GET /viewer' && url.searchParams.has('bot'))) {
         const name = url.searchParams.get('bot');
         res.writeHead(303, headers({ Location: name ? LIVE + '?bot=' + encodeURIComponent(name) : '/viewer' }));
@@ -324,7 +345,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
       const view = url.searchParams.get('view');
       const guestHome = publicOnly && (view === null || view === 'home' || view === 'dashboard' || view === 'chat');
       if (!actor && !guestHome) {
-        res.writeHead(303, headers({ Location: publicOnly ? '/bot-login' : '/' }));
+        res.writeHead(303, headers({ Location: publicOnly ? (backendOrigin !== publicOrigin ? publicOrigin + '/bot-login' : '/bot-login') : '/' }));
         return res.end();
       }
       res.writeHead(200, headers({ 'Content-Type': 'text/html; charset=utf-8' }));
@@ -611,7 +632,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
       const actor = sessionFor(cookieOf(req));
       return publicOnly && actor?.admin ? null : actor;
     }, (req) => {
-      const origin = publicOnly ? publicOrigin : (cfg.dashboard.https ? 'https://' : 'http://') + req.headers.host;
+      const origin = publicOnly ? backendOrigin : (cfg.dashboard.https ? 'https://' : 'http://') + req.headers.host;
       return !req.headers.origin || req.headers.origin === origin;
     });
     server.requestTimeout = 15000;

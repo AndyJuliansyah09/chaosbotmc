@@ -182,6 +182,7 @@ h2, h3 { margin-top: 0 }
     <span>Profile</span>
   </a>
 </nav>
+<script src="/assets/member-route.js"></script>
 <script src="/assets/home.js"></script>
 <script src="/assets/minecraft-chat.js?v=3"></script>
 <script src="/assets/member-chat.js"></script>
@@ -193,12 +194,13 @@ const byId = (id) => document.getElementById(id);
 const formData = (form) => Object.fromEntries(new FormData(form));
 const feedback = (text) => { byId('feedback').textContent = text; };
 
-async function api(url, data) {
-  const response = await fetch(url, data === undefined ? {} : {
+async function api(url, data, { allowGuest = false } = {}) {
+  const response = await BotMCTransport.fetch(url, data === undefined ? {} : {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-requested-with': 'dash' },
     body: JSON.stringify(data),
   });
+  if (response.status === 401 && allowGuest) return null;
   if (response.status === 401 && location.pathname === '/member') {
     location.replace('/bot-login');
     throw new Error('Sesi berakhir. Silakan masuk kembali.');
@@ -271,7 +273,7 @@ function renderEquipment(card, panel, name) {
       icon.className = 'armor-icon';
       icon.alt = item.name;
       icon.onload = () => { label.hidden = true; };
-      icon.src = item.icon;
+      icon.src = BotMCTransport.url(item.icon);
     }
   }
   const skin = append(top, 'div', '');
@@ -359,7 +361,13 @@ async function refresh() {
   const params = new URLSearchParams(location.search);
   const requested = params.get('view');
   const panel = requested === 'bots' || !requested;
-  const data = await api('/api/member/status' + (panel ? '?view=bots' : requested==='macros' ? '?view=macros' : ''));
+  const guestView = BotMCTransport.split && [null, 'home', 'dashboard', 'chat'].includes(requested);
+  const data = await api('/api/member/status' + (panel ? '?view=bots' : requested==='macros' ? '?view=macros' : ''), undefined, {allowGuest: guestView});
+  if (!data && guestView) {
+    document.body.dataset.guest = 'true';
+    document.body.classList.add('member-app');
+    return refresh();
+  }
   const admin = data.menu === 'admin';
   const alt = data.menu === 'alt';
   memberView = admin ? null : views.has(requested) ? requested : requested === 'dashboard' || !alt ? 'home' : 'bots';
@@ -506,7 +514,7 @@ async function refresh() {
     if (!admin && connected.has(bot.state)) {
       const view = append(actions, 'a', 'Prismarine Viewer');
       view.className = 'btn';
-      view.href = '/viewer?bot=' + encodeURIComponent(bot.name);
+      view.href = BotMCTransport.url('/viewer?bot=' + encodeURIComponent(bot.name));
     }
   }
 }
@@ -633,8 +641,9 @@ deathOpen.onclick = async () => {
 
 function updateUtilityLink() {
   const name = byId('utilityBot').value;
-  byId('utilityHd').href = name ? '/viewer?bot=' + encodeURIComponent(name) : '/viewer';
+  byId('utilityHd').href = BotMCTransport.url(name ? '/viewer?bot=' + encodeURIComponent(name) : '/viewer');
 }
+updateUtilityLink();
 byId('utilityBot').onchange = () => { updateUtilityLink(); byId('details').hidden = true; };
 byId('utilityLoad').onclick = () => selectBot(byId('utilityBot').value).catch((error) => feedback(error.message));
 byId('chatBot').onchange = () => {

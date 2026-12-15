@@ -253,7 +253,7 @@ function watchAreaMap(host, name, info = append(host, 'p', 'Memuat radius 8 chun
   async function update() {
     if (!surface.isConnected || controller.signal.aborted) return;
     try {
-      const response = await fetch(endpoint + '?bot=' + encodeURIComponent(name), {signal:controller.signal});
+      const response = await BotMCTransport.fetch(endpoint + '?bot=' + encodeURIComponent(name), {signal:controller.signal});
       const radar = await response.json();
       if (!response.ok) throw new Error(response.status === 401 ? 'Sesi berakhir. Silakan masuk kembali.' : radar.error);
       if (!surface.isConnected || controller.signal.aborted) return;

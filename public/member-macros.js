@@ -1618,7 +1618,7 @@
         const image=node('img');
         image.alt='';
         image.onload=()=>glyph.replaceChildren(image);
-        image.src='/assets/macro-item/'+texture;
+        image.src=BotMCTransport.url('/assets/macro-item/'+texture);
       }
       el.dataset.type=item.type;
       glyph.setAttribute('aria-hidden', 'true');
@@ -2063,7 +2063,7 @@
   async function request(body) {
     const headers = {'x-requested-with':'dash'};
     const opts = body ? {method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)} : {headers};
-    const response = await fetch('/api/member/macros',opts);
+    const response = await BotMCTransport.fetch('/api/member/macros',opts);
     const result = await response.json();
     if (!response.ok) throw Error(result.error || 'API macro tidak tersedia.');
     return result;

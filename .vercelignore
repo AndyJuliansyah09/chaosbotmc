@@ -1,0 +1,13 @@
+node_modules
+backend
+data
+dist
+test
+.env
+.env.*
+config.json
+config.*.json
+*.sqlite*
+*.log
+*.err
+*.tmp

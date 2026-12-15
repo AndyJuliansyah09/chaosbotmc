@@ -34,6 +34,17 @@ Pada sesi WAHA yang sama, tambahkan webhook dengan alamat HTTPS BotMC yang dapat
 
 Restart BotMC dari environment yang memuat kedua variabel dengan `pm2 restart botmc --update-env`.
 
+## Frontend member di Vercel
+
+Gunakan dua subdomain HTTPS dalam satu domain. Contoh berikut memakai `bot.example.com` untuk frontend dan `api.example.com` untuk VPS. Cookie sesi tetap host-only di API dan menggunakan SameSite Strict. Browser mengakses API dengan kredensial dari frontend pada domain induk yang sama. Pratinjau dengan domain `.vercel.app` berada di situs yang berbeda dan tidak mewakili alur login produksi.
+
+1. Jalankan BotMC dan WAHA di VPS. Arahkan `api.example.com` lewat HTTPS atau Cloudflare Tunnel ke listener member `127.0.0.1:3008`. Biarkan port admin dan WAHA privat bila WAHA satu VPS.
+2. Di `config.json`, atur `members.publicUrl` ke `https://bot.example.com` dan `members.backendUrl` ke `https://api.example.com`. Pertahankan `BOTMC_MEMBER_KEY` saat memindahkan konfigurasi terenkripsi. Mulai ulang BotMC. Ubah alamat webhook WAHA ke `https://api.example.com/hooks/waha`.
+3. Di proyek Vercel, gunakan root repo dan konfigurasi `vercel.json`. Isi variabel build `BOTMC_API_ORIGIN=https://api.example.com`, lalu pasang custom domain `bot.example.com`. Gunakan commit yang sama di VPS dan Vercel saat merilis perubahan UI/API.
+4. Buka halaman Home sebagai tamu. Dari member terdaftar kirim `b!webme`, buka tautannya, cek My Bot, Macro Builder, Chat, Viewer, dan logout. Uji kirim notifikasi WAHA. Jangan gunakan link verifikasi lama setelah alamat berubah.
+
+Vercel mengirim dokumen HTML dan aset frontend. API, stream chat, tekstur dinamis, Viewer dan koneksi Minecraft tetap dilayani VPS. Jalankan `npm run build:frontend` dengan `BOTMC_API_ORIGIN` untuk menghasilkan berkas host statis di `dist/vercel`. Untuk kembali ke satu host, kosongkan `members.backendUrl` dan kembalikan `members.publicUrl` serta webhook ke domain HTTPS VPS.
+
 ## Pemakaian
 
 1. Masuk dengan password admin yang sudah ada. Buka **Kelola member**, lalu tambahkan ID pengirim yang dilaporkan WAHA, misalnya `628123456789@c.us` atau `123456789@lid`. Gunakan ID yang konsisten untuk jalur perintah yang dipakai member.

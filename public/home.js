@@ -88,7 +88,7 @@ const renderServerHome = (() => {
           if (!item) continue;
           if (item.icon) {
             const image = append(slot, 'img', '');
-            image.src = item.icon;
+            image.src = BotMCTransport.url(item.icon);
             image.alt = item.title;
             image.loading = 'lazy';
           } else {

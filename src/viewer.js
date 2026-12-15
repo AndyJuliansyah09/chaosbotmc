@@ -64,7 +64,8 @@ function createViewer({ manager, members }) {
   const allowed = (actor, inst) => !!actor && !!inst && (actor.admin || members.owns(actor, inst));
 
   function page(actor, name) {
-    const back = actor.admin ? '/' : '/member?view=bots';
+    const memberHome = '/member?view=bots';
+    const back = actor.admin ? '/' : escapeHtml((members.settings.backendUrl ? new URL(members.settings.publicUrl).origin : '') + memberHome);
     const bots = manager.list.filter((inst) => allowed(actor, inst)).map((inst) => {
       const label = escapeHtml(inst.name);
       return '<li>' + (ready(inst)

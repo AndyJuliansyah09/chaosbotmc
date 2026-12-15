@@ -45,7 +45,7 @@ function createMemberChat(output, olderButton, status) {
     olderButton.disabled = true;
     try {
       const url = state.url + (older ? '&before=' + encodeURIComponent(state.next) : '');
-      const response = await fetch(url, { signal:state.controller.signal });
+      const response = await BotMCTransport.fetch(url, { signal:state.controller.signal });
       if (!response.ok) throw new Error('Riwayat chat belum bisa dimuat.');
       const page = await response.json();
       if (state !== current || state.controller.signal.aborted) return;
@@ -92,7 +92,7 @@ function createMemberChat(output, olderButton, status) {
     const endpoint = guest ? '/api/member/public-chat' : '/api/member/chat';
     const url = endpoint + '?bot=' + encodeURIComponent(name) + '&page=1';
     const state = current = { name, url, ids:new Set(), pending:[], controller:new AbortController() };
-    const stream = state.stream = new EventSource(url + '&stream=1');
+    const stream = state.stream = BotMCTransport.events(url + '&stream=1');
     stream.addEventListener('chat', event => {
       if (state !== current) return;
       const message = JSON.parse(event.data);
