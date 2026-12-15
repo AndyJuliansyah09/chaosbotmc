@@ -37,31 +37,32 @@ function chatText(v) {
 }
 const clean = (s) => chatText(s).replace(/§./g, '').trim().slice(0, 80);
 
-function itemInfo(item) {
+function itemInfo(item,{fullLore=false}={}) {
   if (!item || !item.name || item.name === 'air') return null;
   let title = '', lore = [], cmd = null, ench = [];
+  const loreText = fullLore ? line=>chatText(line).replace(/§./g,'').trim() : clean;
   try {
     const nbt = item.nbt ? simplify(item.nbt) : null;
     if (nbt) {
       const d = nbt.display || {};
       title = clean(d.Name);
-      lore = (Array.isArray(d.Lore) ? d.Lore : []).map(clean).filter(Boolean);
+      lore = (Array.isArray(d.Lore) ? d.Lore : []).map(loreText).filter(Boolean);
       if (nbt.CustomModelData != null) cmd = Number(nbt.CustomModelData);
       const en = Array.isArray(nbt.Enchantments) ? nbt.Enchantments : [];
       ench = en.map((e) => String(e.id || '').replace('minecraft:', '') + (e.lvl ? ' ' + e.lvl : '')).slice(0, 6);
     }
     if (Array.isArray(item.components)) { // MC 1.20.5+ (best effort)
       const comp = {};
-      for (const c of item.components) comp[c.type] = simplify(c.data);
-      if (comp.custom_name !== undefined) title = clean(comp.custom_name);
-      if (Array.isArray(comp.lore)) lore = comp.lore.map(clean).filter(Boolean);
+      for (const c of item.components) comp[String(c.type).replace(/^minecraft:/,'')] = simplify(c.data);
+      if (comp.custom_name != null || comp.item_name != null) title = clean(comp.custom_name ?? comp.item_name);
+      if (Array.isArray(comp.lore)) lore = comp.lore.map(line=>loreText(simplify(line))).filter(Boolean);
       const data = comp.custom_model_data ?? comp['minecraft:custom_model_data'];
       if (data != null) cmd = Number(data.floats?.[0] ?? data.value ?? data);
     }
   } catch (_) {}
   const base = item.displayName || item.name;
   return {
-    name: item.name, base, title, lore: lore.slice(0, 4), cmd: Number.isFinite(cmd) ? cmd : null, ench,
+    name: item.name, base, title, lore: fullLore ? lore : lore.slice(0, 4), cmd: Number.isFinite(cmd) ? cmd : null, ench,
     custom: lore.length > 0 || (cmd != null && Number.isFinite(cmd)),
     weapon: WEAPON_RE.test(item.name), count: item.count || 1,
     label: title || base, key: [item.name, title, cmd, lore.join('/')].join('|'),

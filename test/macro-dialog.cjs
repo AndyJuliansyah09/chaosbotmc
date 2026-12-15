@@ -49,7 +49,16 @@ test('dialog packets drive member trigger, stop and conditions on Minecraft 1.21
       id,name:id,assignment:{mode:'allAccessible',bots:[]},auto:false,trigger:node('join','Join'),stops:[],steps,...opts,
     }});
     const start=id=>api({id,action:'test',bot:bot.name}).runs[0];
-    const show=dialog=>wire.write('show_dialog',{dialog});
+    function show(dialog) {
+      if (!dialog.data) return wire.write('show_dialog',{dialog});
+      // minecraft-protocol 1.68 skips the marker byte for inline registry entries.
+      // Set the zero marker explicitly just after the packet ID VarInt.
+      const packet=wire.serializer.createPacketBuffer({name:'show_dialog',params:{dialog}});
+      let index=0;
+      while (packet[index++] & 0x80) {}
+      packet[index]=0;
+      wire.writeRaw(packet);
+    }
     const clear=()=>wire.write('clear_dialog',{});
     const rows=()=>runner.list('member').runs;
     async function until(get,label) {

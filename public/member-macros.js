@@ -31,12 +31,18 @@
       "Item disappears": "Inventory"
     },
     "step": {
+      "Start fishing": "Automation",
+      "Stop fishing": "Automation",
+      "Start auto hit": "Automation",
+      "Stop auto hit": "Automation",
+      "Record income": "Automation",
       "Chat": "Communication",
       "Write on sign": "Communication",
       "Left click once": "Clicking",
       "Hold left click": "Clicking",
       "Release left click": "Clicking",
       "Right click once": "Clicking",
+      "Place block": "Clicking",
       "Hold right click": "Clicking",
       "Release right click": "Clicking",
       "Use GUI": "Inventory",
@@ -170,6 +176,7 @@
     'Left click once': [text('target', 'Koordinat blok X Y Z (kosong: arah pandang)'), num('reach', 'Jangkauan (1–5 blok)', 4)],
     'Hold left click': [text('target', 'Target X Y Z atau {{variabel}} (kosong: arah pandang)'), num('maxHold', 'Maksimum tahan (detik)', 300)],
     'Right click once': [text('target', 'Koordinat blok X Y Z (kosong: pakai item)'), hand],
+    'Place block': [...pos, world, text('item','ID blok di tangan utama', '', false), num('timeout','Tunggu konfirmasi (1–30 detik)',5)],
     'Hold right click': [hand, num('maxHold', 'Maksimum tahan (1–60 detik)', 60)],
     'Use GUI': [...windowFields, slot, item, choice('click', 'Klik', 'Left click', 'Right click', 'Shift click'), text('result', 'Konfirmasi chat server (kosong: window ditutup)'), timeout],
     'Use inventory': [num('slot', 'Slot sumber di tas atau hotbar', 9), item, choice('click', 'Pindahkan (Left: semua, Right: satu, Shift: otomatis)', 'Left click', 'Right click', 'Shift click')],
@@ -188,8 +195,10 @@
     'Hold sneak': [num('maxHold', 'Maksimum tahan (1–30 detik)', 30)],
     'Jump once': [num('timeout', 'Timeout menunggu lompatan (1–30 detik)', 10)],
     'Hold jump': [num('maxHold', 'Maksimum tahan (1–30 detik)', 30)],
+    'Start auto hit': [choice('target','Mob di arah pandang',...(window.BotModules?.mobs || ['zombie'])),num('reach','Jarak 1–3 blok',3),num('interval','Jeda 500–60000 ms',1000)],
+    'Record income': [text('variable','Harga GUI · klik slot yang sama dan konfirmasi lewat chat server','harga',false)],
     'Enable auto eat': [num('food', 'Ambang lapar (1–19 food points)', 14), text('foodItem', 'Item makanan (kosong: pilih otomatis)')],
-    'Wait for': [choice('check', 'Kondisi', 'Window opens'), timeout, choice('onTimeout', 'Saat timeout', 'Fail', 'Continue')],
+    'Wait for': [choice('check', 'Kondisi', 'Window opens', 'Window is open'), timeout, choice('onTimeout', 'Saat timeout', 'Fail', 'Continue')],
     If: [checkField],
     Repeat: [choice('repeatMode', 'Mode', 'Fixed count', 'While', 'Until'), num('limit', 'Batas iterasi', 100)],
     'For each': [choice('collection', 'Sumber', 'Input lines', 'Inventory items', 'Nearby players', 'Nearby entities', 'Blocks in range'), text('binding', 'Nama variabel iterasi', 'entry', false), num('limit', 'Batas hasil', 100)],
@@ -291,13 +300,22 @@
     if (type === 'Set variable') {
       const sources = {
         Manual: [text('value', 'Nilai', '', false)],
-        'GUI price': [...windowFields, slot, item, text('locale', 'Locale angka', 'id-ID')],
-        Calculation: [text('expression', 'Ekspresi aritmetika', '', false)],
+        'GUI price': [...windowFields, slot, item, choice('locale', 'Format harga di lore', 'id-ID', 'en-US')],
+        Calculation: [text('expression', 'Rumus, misalnya ({{harga}} + 10) * 2', '', false)],
       };
       available.push(...(sources[config.source] || []));
+      if (['Calculation','GUI price'].includes(config.source)) {
+        const valueType=available.findIndex(([key])=>key==='valueType');
+        available[valueType]=choice('valueType','Tipe nilai','Number','Text');
+      }
     }
     if (available.some(([key]) => key === 'check') && type !== 'Wait for') available.push(...(checkFields[config.check || checkField[3]] || []));
     if (available.includes(capacity) && config.capacity === 'No room for item') available.push(item);
+    if ((type==='Set variable' && config.source==='GUI price') ||
+        ['Use GUI','Use inventory','Hold item','Swap hands','Tool durability','Item appears','Item disappears'].includes(type) ||
+        (['If','Repeat'].includes(type) && ['Has an item','Item is gone','Slot holds item','Tool is worn','Window slot holds item'].includes(config.check))) {
+      available.push(text('customName','Nama custom persis (tanpa warna)'), text('modelData','CustomModelData (angka)'));
+    }
     return available.filter(([key]) => key !== 'item' || config.dropMode !== 'All inventory');
   }
   function populate(entry) {
@@ -332,7 +350,8 @@
     panel.querySelector('[role="status"]').textContent = text;
   }
   function newMacro() {
-    open({ id: crypto.randomUUID(), name: 'Untitled macro', auto: !!window.BotMCMacroDemo, assignment: { mode: 'explicit', bots: [] },
+    const target=bots.find(b=>b.name===queryParams.get('bot')) || bots[0];
+    open({ id: crypto.randomUUID(), name: 'Untitled macro', auto: !!window.BotMCMacroDemo, assignment: { mode: 'explicit', bots: target?[target.name]:[] },
       trigger: make('Join'), stops: [], steps: [] }, '');
     autosaveDraft();
     panel.querySelector('#macroName').select();
@@ -504,6 +523,7 @@
         return;
       }
       const path = document.createElementNS(svgNS, 'path');
+      if(b?.dataset.id) path.dataset.edge=b.dataset.id;
       wires.append(path);
       edges.push({ a, b, path, plus });
     }
@@ -576,11 +596,39 @@
       frame.style.top = minY - padding + 'px';
       frame.style.height = maxY - minY + padding + 66 + 'px';
     }
+    const map=node('canvas','flow-map');
+    map.width=316;
+    map.height=168;
+    if(count(draft.steps)>=4) viewport.append(map);
+    function paintMap(){
+      if(!map.isConnected) return;
+      const ctx=map.getContext('2d');
+      ctx.clearRect(0,0,map.width,map.height);
+      const scale=Math.min(296/frame.offsetWidth,148/frame.offsetHeight);
+      const origin=frame.getBoundingClientRect();
+      for(const card of canvas.querySelectorAll('.macro-node')) {
+        const rect=card.getBoundingClientRect();
+        ctx.fillStyle=card.getAttribute('aria-pressed')==='true'?'#ffe7a7':'#76cfbc';
+        ctx.fillRect(10+(rect.left-origin.left)*scale/zoom,10+(rect.top-origin.top)*scale/zoom,
+          Math.max(3,card.offsetWidth*scale),Math.max(2,card.offsetHeight*scale));
+      }
+      ctx.strokeStyle='#aac6e8';
+      const box=viewport.getBoundingClientRect();
+      ctx.strokeRect(10+(box.left-origin.left)*scale/zoom,10+(box.top-origin.top)*scale/zoom,
+        box.width*scale/zoom,box.height*scale/zoom);
+      map.onclick=event=>{
+        camera.x=viewport.clientWidth/2-((event.offsetX*2-10)/scale+frame.offsetLeft)*zoom;
+        camera.y=viewport.clientHeight/2-((event.offsetY*2-10)/scale+frame.offsetTop)*zoom;
+        paint();
+      };
+    }
+    map.onpointerdown=event=>event.stopPropagation();
     function paint() {
       canvas.style.transform = 'translate(' + camera.x + 'px,' + camera.y + 'px) scale(' + zoom + ')';
       viewport.style.backgroundPosition = camera.x + 'px ' + camera.y + 'px, center';
       const period = Math.max(9, 23 * zoom);
       viewport.style.backgroundSize = period + 'px ' + period + 'px, cover';
+      paintMap();
       tools.querySelector('output').textContent = Math.round(zoom * 100) + '%';
     }
     function fit(initial = false) {
@@ -735,6 +783,14 @@
   function describe(item) {
     const c = item.config;
     switch (item.type) {
+      case 'Join': return 'Setelah bot siap';
+      case 'Move': return c.direction+' · '+c.mode+' · '+c.seconds+' dtk';
+      case 'Walk to': case 'Look at block': return [c.x,c.y,c.z].join(' / ');
+      case 'Start auto hit': return c.target+' · '+c.reach+' blok · '+c.interval+' ms';
+      case 'Record income': return c.variable+' · sesudah konfirmasi';
+      case 'Enable auto eat': return 'Lapar ≤ '+c.food+' · '+(c.foodItem||'Otomatis');
+      case 'Left click once': return c.target || 'Blok di arah pandang';
+      case 'Use inventory': return c.item+' · slot '+c.slot;
       case 'World change': return (c.from || 'Dimensi mana saja') + ' → ' + (c.to || 'dimensi mana saja');
       case 'Teleported': return '≥ ' + c.distance + ' blok' + (c.world ? ' · ' + c.world : '');
       case 'Night / day': return c.period === 'Night' ? 'Memasuki malam' : 'Memasuki siang';
@@ -747,7 +803,8 @@
       case 'Chat': return c.text;
       case 'Wait': return c.seconds + ' detik';
       case 'If': return c.check === 'Has an item' ? c.minimum + '× ' + (c.item || '').replace(/^minecraft:/, '').replaceAll('_', ' ') : c.check === 'Health is low' ? 'HP ≤ ' + c.hp : c.check;
-      case 'Hold item': return c.item + ' · ' + c.hand;
+      case 'Place block': return [c.item, c.x+' '+c.y+' '+c.z, c.world].filter(Boolean).join(' · ');
+      case 'Hold item': return [c.item, c.customName, c.modelData!=='' && c.modelData!=null ? '#'+c.modelData : '', c.hand].filter(Boolean).join(' · ');
       case 'Hold left click': return (c.target || 'Arah pandang') + ' · maks ' + c.maxHold + ' detik';
       case 'Tool durability': return (c.item || c.hand) + ' · ≤ ' + c.remaining;
       case 'Wait for': return (c.title || 'Window opens') + ' · ' + c.timeout + ' detik';
@@ -761,7 +818,7 @@
       case 'Window opens': return [c.title, c.windowType].filter(Boolean).join(' · ');
       case 'Item appears':
       case 'Item disappears': return '≥ ' + (c.amount ?? 1) + '× ' + c.item;
-      default: return c.player || '';
+      default: return c.player || Object.values(c).filter(v=>v!=='' && v!=null && typeof v!=='object').slice(0,3).join(' · ');
     }
   }
 
@@ -827,6 +884,415 @@
     container.append(table);
   }
 
+  const symbol = name => window.BotModules?.icon(name) || node('span','','·');
+  const iconMap = {
+    Join:'plug-connected','World change':'world',Teleported:'route',Timer:'clock',Schedule:'calendar-clock',
+    'Night / day':'sun-moon',Death:'skull',Damaged:'heart-broken','Bot stops moving':'player-pause',
+    'Tool durability':'tool','Chat message':'message','Player joins':'user-plus','Window opens':'browser',
+    'Sign opens':'sign-right','Dialog opens':'messages','Player appears':'user-scan','Player leaves':'user-minus',
+    'Mob appears':'ghost','Mob leaves':'ghost-off','Block in range':'cube','Block broken':'cube-off',
+    'Inventory full':'backpack','Item appears':'package-import','Item disappears':'package-export',
+    Chat:'message-circle','Write on sign':'edit','Left click once':'pick','Hold left click':'mouse',
+    'Release left click':'mouse-off','Right click once':'hand-click','Place block':'box','Hold right click':'hand-stop',
+    'Release right click':'hand-off','Use GUI':'layout-grid','Use inventory':'layout-list','Close GUI':'square-x',
+    'Hold item':'hand-grab','Swap hands':'arrows-exchange',Drop:'arrow-down','Drop all':'trash',Move:'walk',
+    'Walk to':'map-pin',Look:'eye','Look at entity':'focus','Look at block':'cube-3d-sphere','Look at variable':'variable',
+    'Sneak once':'arrow-down-right','Hold sneak':'arrow-bar-down','Release sneak':'arrow-bar-up','Jump once':'arrow-up',
+    'Hold jump':'chevrons-up','Release jump':'chevrons-down','Enable auto eat':'apple','Disable auto eat':'player-stop',
+    Wait:'hourglass','Wait for':'clock',If:'git-branch',Repeat:'repeat','For each':'list-details','One at a time':'lock',
+    'Set variable':'math-function','Start fishing':'fish','Stop fishing':'fish-off','Start auto hit':'target',
+    'Stop auto hit':'target-off','Record income':'report-money',Login:'key',Destination:'compass',Hotbar:'layout-grid',
+    'Open menu':'browser','Click slot':'hand-click',Command:'terminal',Inventory:'backpack',
+  };
+  const queryParams=new URLSearchParams(location.search);
+  function botHead(bot) {
+    const head=node('span','bot-head',bot.name.slice(0,1).toUpperCase());
+    const name=bot.username || bot.name;
+    function fallback() {
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) return;
+      const img=node('img');
+      img.referrerPolicy='no-referrer';
+      img.alt='';
+      img.onload=()=>head.replaceChildren(img);
+      img.src='https://minotar.net/helm/'+encodeURIComponent(name)+'/32';
+    }
+    if (bot.head && typeof drawMinecraftHead==='function') {
+      const canvas=node('canvas');
+      canvas.width=canvas.height=32;
+      head.replaceChildren(canvas);
+      drawMinecraftHead(canvas,bot.head,fallback);
+    } else fallback();
+    return head;
+  }
+
+  function selectBots(options, current, change) {
+    const picker = select(options.map(bot => bot.name), current, change);
+    for (const [index, option] of Array.from(picker.options).entries()) {
+      option.textContent = options[index].displayName;
+    }
+    return picker;
+  }
+
+  function botAssignment(assigned) {
+    const group=node('div','macro-assignment');
+    const names=assigned.map(b=>b.name);
+    const summary=button('',()=>popup.showPopover(),'bot-summary');
+    summary.setAttribute('aria-label','Pilih bot');
+    const heads=node('span','head-stack');
+    for(const b of assigned.slice(0,3)) heads.append(botHead(b));
+    summary.append(heads,node('span','',draft.assignment.mode==='allAccessible'?'Semua ('+names.length+')':
+      names.length===1?assigned[0].displayName:names.length?names.length+' bot':'Pilih bot'),symbol('chevrons-down'));
+    const popup=node('div','bot-picker');
+    popup.popover='auto';
+    const search=node('input');
+    search.type='search';
+    search.placeholder='Cari bot…';
+    const options=node('div','bot-options');
+    const checked=new Set(draft.assignment.bots);
+    const all=node('input');
+    all.type='checkbox';
+    all.checked=draft.assignment.mode==='allAccessible';
+    const allLabel=node('label');
+    allLabel.append(all,'Semua bot yang dapat diakses');
+    function refreshChoices() {
+      options.replaceChildren();
+      for (const bot of bots) {
+        if (!bot.displayName.toLowerCase().includes(search.value.toLowerCase())) continue;
+        const row=node('label','bot-option');
+        const box=node('input');
+        box.type='checkbox';
+        box.checked=all.checked || checked.has(bot.name);
+        box.disabled=all.checked;
+        box.onchange=()=>box.checked?checked.add(bot.name):checked.delete(bot.name);
+        const copy=node('span');
+        copy.append(node('strong','',bot.displayName),node('small','',(bot.auth==='microsoft'?'Microsoft':'Offline')+' · '+bot.state));
+        row.append(botHead(bot),copy,box);
+        options.append(row);
+      }
+      if (!options.childElementCount) options.append(node('small','','Bot tidak ditemukan'));
+    }
+    search.oninput=all.onchange=refreshChoices;
+    popup.append(search,allLabel,options,button('Terapkan',()=>{
+      popup.hidePopover();
+      updateDraft(()=>{draft.assignment={mode:all.checked?'allAccessible':'explicit',
+        bots:all.checked?[]:bots.filter(b=>checked.has(b.name)).map(b=>b.name)};});
+    },'p'));
+    popup.addEventListener('toggle',()=>{
+      if (!popup.matches(':popover-open')) return;
+      refreshChoices();
+      const rect=summary.getBoundingClientRect();
+      popup.style.left=Math.max(8,Math.min(rect.left,innerWidth-popup.offsetWidth-10))+'px';
+      popup.style.top=Math.max(8,Math.min(rect.bottom+6,innerHeight-popup.offsetHeight-10))+'px';
+      if (!smallScreen.matches) search.focus();
+    });
+    group.append(summary,popup);
+    return group;
+  }
+
+  function lobbyCard(type,title,subtitle,click) {
+    const card=button('',click,'lobby-card');
+    card.dataset.kind=type;
+    card.append(symbol(iconMap[type] || 'login'),node('strong','',title),node('small','',subtitle));
+    return card;
+  }
+  const lobbyLabels={Login:'/login',Wait:'Jeda',Destination:'Tujuan',Command:'Perintah',Hotbar:'Pilih hotbar',
+    'Open menu':'Buka menu','Click slot':'Klik slot','World change':'Tunggu dunia',Inventory:'Tunggu item'};
+  function lobbyPreview(host,bot) {
+    if (!bot || window.BotMCMacroDemo) return;
+    host.replaceChildren();
+    const strip=node('div','lobby-strip');
+    host.append(strip);
+    const edit=type=>openLobby(bot.name,type);
+    const start=button('Login & Lobi',()=>edit('Login'),'lobby-link');
+    start.prepend(botHead(bot));
+    strip.append(start);
+    request({action:'lobby',bot:bot.name}).then(data=>{
+      if(!strip.isConnected) return;
+      strip.append(lobbyCard('Join',data.auth==='microsoft'?'Microsoft':'Offline',data.username,()=>edit('Account')));
+      for(const step of data.steps) {
+        const info=step.type==='Login'?(data.hasPassword?'••••••••':'Opsional'):step.type==='Wait'?step.seconds+' detik':
+          step.server || step.item || (step.slot!=null?'Slot '+step.slot:'Saat masuk');
+        strip.append(lobbyCard(step.type,lobbyLabels[step.type],info,()=>edit(step.type)));
+      }
+      if(!data.steps.some(s=>['Destination','Click slot','World change'].includes(s.type))) {
+        strip.append(lobbyCard('Destination','Tetap di lobi','+ Tujuan',()=>edit('Destination')));
+      }
+      strip.append(button('+ Node',()=>edit('add')));
+    }).catch(e=>{start.title=e.message;});
+  }
+
+  function openLobby(preferred,focus) {
+    if(!bots.length) return notify('Tambahkan bot terlebih dahulu.');
+    const dlg=node('dialog','macro-lobby flow-dialog');
+    const head=node('div','macro-toolbar');
+    const picker=selectBots(bots,bots.find(b=>b.name===preferred)?.name || bots[0].name,()=>load());
+    const flow=node('div','auth-flow');
+    const inspector=node('div','auth-inspector');
+    const status=node('output');
+    const save=button('Simpan macro lobi',submit,'p');
+    const reset=button('Restore default',()=>{
+      if (!data) return;
+      steps=structuredClone(data.defaults);
+      password.value='';
+      draw(data.auth === 'microsoft' ? 'Account' : 'Login');
+    });
+    const footer=node('div','macro-toolbar');
+    const password=input('password','',()=>{});
+    password.autocomplete='new-password';
+    password.maxLength=128;
+    let data,steps,seq=0;
+    head.append(node('h2','','Login & Lobi'),picker,button('Tutup',()=>dlg.close()));
+    footer.append(reset,status,save);
+    dlg.append(head,flow,inspector,footer);
+    panel.append(dlg);
+    dlg.onclose=()=>dlg.remove();
+    dlg.showModal();
+    function draw(active) {
+      flow.replaceChildren();
+      inspector.replaceChildren();
+      const ms=data.auth==='microsoft';
+      flow.append(lobbyCard('Join',ms?'Microsoft':'Offline',data.username,()=>draw('Account')));
+      for (const step of steps) {
+        const info=step.type==='Login'?(password.value || data.hasPassword?'Tersimpan':'Opsional'):
+          step.type==='Wait'?step.seconds+' detik':step.server || step.item || (step.slot!=null?'Slot '+step.slot:'Koneksi');
+        const card=lobbyCard(step.type,lobbyLabels[step.type],info,()=>draw(step.type));
+        card.setAttribute('aria-pressed',String(active===step.type));
+        flow.append(card);
+      }
+      flow.append(button('+ Node',()=>draw('add')));
+      const current=steps.find(step=>step.type===active);
+      const available=Object.keys(lobbyLabels).filter(type => !(ms && type==='Login') && !steps.some(step=>step.type===type));
+      const hasTarget=steps.some(s=>['Destination','Click slot','World change'].includes(s.type));
+      status.textContent=(hasTarget?'':'Tetap di lobi · ')+'Berlaku saat koneksi berikutnya';
+      if(active==='Account') {
+        inspector.append(node('strong','',data.username+' · '+data.server),
+          node('p','',ms?'Autentikasi perangkat melalui My Bot.':'Username mengikuti konfigurasi My Bot.'));
+        const account=node('a','','Buka My Bot');
+        account.href='/member?view=bots';
+        inspector.append(account);
+      } else if(current) {
+        const remove=button('Hapus '+lobbyLabels[active],()=>{
+          steps=steps.filter(step=>step!==current);
+          if(active==='Login') password.value='';
+          draw('add');
+        });
+        inspector.append(node('strong','',lobbyLabels[active]));
+        if(active==='Login') inspector.append(label('Password /login server',password));
+        if(active==='Destination') inspector.append(label('Server tujuan',select(['Survival','Acid'],current.server,value=>{current.server=value;draw(active);})));
+        const field={Wait:['seconds','Detik (1–60)'],Command:['text','Perintah server'],Hotbar:['slot','Slot 0–8'],
+          'Click slot':['slot','Slot menu 0–53'],Inventory:['item','ID item konfirmasi']}[active];
+        if(field) {
+          const [key,caption]=field;
+          const numeric=['seconds','slot'].includes(key);
+          const control=input(numeric?'number':'text',current[key],()=>{});
+          control.oninput=()=>{current[key]=numeric?control.valueAsNumber:control.value;};
+          inspector.append(label(caption,control));
+        }
+        if(active==='Open menu') inspector.append(node('span','','Pasangkan dengan Klik slot untuk mengganti Tujuan otomatis.'));
+        if(active==='World change') inspector.append(node('span','','Tunggu konfirmasi perpindahan dunia dari server.'));
+        inspector.append(remove);
+      } else {
+        for(const type of available){
+          inspector.append(button('+ Tambah '+lobbyLabels[type],()=>{
+            const defaults={Wait:{seconds:3},Destination:{server:'Survival'},Hotbar:{slot:data.hotbar??4},
+              'Click slot':{slot:data.slot??11},Command:{text:''},Inventory:{item:''}};
+            steps.push({type,...defaults[type]});
+            const order=Object.keys(lobbyLabels);
+            steps.sort((a,b)=>order.indexOf(a.type)-order.indexOf(b.type));
+            draw(type);
+          }));
+        }
+      }
+      flow.querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+    async function load() {
+      const current=++seq;
+      data=null;
+      flow.replaceChildren();
+      inspector.replaceChildren();
+      password.value='';
+      save.disabled=true;
+      try {
+        const result=await request({action:'lobby',bot:picker.value});
+        if(current!==seq || !dlg.isConnected) return;
+        data=result;
+        steps=result.steps;
+        password.placeholder=result.hasPassword?'Tersimpan · kosongkan untuk mempertahankan':'Opsional';
+        draw(focus === 'Login' && result.auth === 'microsoft' ? 'Account' : (focus || (result.auth === 'microsoft' ? 'Account' : 'Login')));
+        save.disabled=false;
+      } catch(e){status.textContent=e.message;}
+    }
+    async function submit() {
+      save.disabled=picker.disabled=flow.inert=inspector.inert=reset.disabled=true;
+      try{
+        await request({action:'saveLobby',bot:picker.value,revision:data.revision,steps,password:password.value});
+        if(!dlg.isConnected)return;
+        dlg.close();
+        render();
+        notify('Macro lobi '+picker.value+' tersimpan.');
+      }catch(e){status.textContent=e.message;}
+      finally{save.disabled=picker.disabled=flow.inert=inspector.inert=reset.disabled=false;}
+    }
+    void load();
+  }
+
+  function modal(title) {
+    const dlg=node('dialog','bot-settings');
+    const header=node('header');
+    header.append(node('strong','',title),button('Tutup',()=>dlg.close()));
+    dlg.append(header);
+    dlg.onclose=()=>dlg.remove();
+    panel.append(dlg);
+    dlg.showModal();
+    return dlg;
+  }
+
+  function showHistory(id) {
+    const dlg=modal('Riwayat eksekusi');
+    const history=[];
+    let before;
+    const entries=node('section','macro-history');
+    const search=node('input');
+    search.type='search';
+    search.placeholder='Cari bot, macro, atau status';
+    const draw=()=>{
+      entries.replaceChildren();
+      for(const run of history) {
+        if(id && run.macro!==id) continue;
+        const name=macros.find(m=>m.id===run.macro)?.name || 'Macro terhapus';
+        const heading=[name,run.bot,run.mode,run.state].join(' · ');
+        if(!heading.toLowerCase().includes(search.value.toLowerCase())) continue;
+        const detail=node('details');
+        const stamp=new Date(run.start).toLocaleString('id-ID');
+        detail.append(node('summary','',heading),node('small','',stamp),
+          node('pre','',run.log.filter(line=>!line.startsWith('@node:')).join('\n')));
+        entries.append(detail);
+      }
+      if(!entries.childElementCount) entries.append(node('p','','Belum ada eksekusi yang cocok.'));
+    };
+    search.oninput=draw;
+    const more=button('Muat lagi',loadPage);
+    const status=node('output');
+    dlg.append(search,entries,status,more);
+    async function loadPage() {
+      more.disabled=true;
+      status.textContent='Memuat…';
+      try {
+        const page=await request({action:'history',macro:id,before});
+        history.push(...page.runs);
+        before=page.before;
+        more.hidden=!before;
+        status.textContent='';
+        draw();
+      } catch(e) {status.textContent=e.message;}
+      finally {more.disabled=false;}
+    }
+    loadPage();
+  }
+
+  async function library() {
+    const dlg=modal('Template macro');
+    const status=node('output');
+    async function load(macro) {
+      try {
+        const result=await request({action:'import',macro});
+        if(!dlg.isConnected) return;
+        dlg.close();
+        open(result.macro,'');
+        autosaveDraft();
+        notify('Draf impor · periksa langkah dan pilih bot sebelum menyimpan.');
+      } catch(error) {status.textContent=error.message;}
+    }
+    function template(name,steps) {
+      const entry=button(name,()=>load({name,steps,trigger:make('Join'),stops:[]}));
+      dlg.append(entry);
+    }
+    dlg.append(node('h4','','Bawaan'));
+    template('Pancing & makan',[make('Enable auto eat'),make('Start fishing')]);
+    template('Mob di depan bot',[make('Start auto hit')]);
+    template('Jeda pancing 30 detik',[make('Stop fishing'),{...make('Wait'),config:{seconds:30}},make('Start fishing')]);
+    const file=node('input');
+    file.type='file';
+    file.accept='.json,application/json';
+    file.onchange=async()=>{
+      if(!file.files.length)return;
+      try {
+        if(file.files[0].size>120000) throw Error('Ukuran JSON maksimum 120 KB.');
+        await load(JSON.parse(await file.files[0].text()));
+      }catch(error){status.textContent=error.message;}
+    };
+    dlg.append(label('Impor JSON',file),status,node('h4','','Komunitas server'));
+    try {
+      const {templates}=await request({action:'gallery'});
+      if(!templates.length) dlg.append(node('small','','Belum ada template yang dibagikan.'));
+      for(const item of templates) {
+        const row=node('p');
+        row.append(button(item.macro.name,()=>load(item.macro)),node('small','',' · '+count(item.macro.steps)+' langkah '));
+        if(item.mine) row.append(button('Tarik',async()=>{
+          try { await request({action:'unpublish',id:item.id});row.remove(); }
+          catch(error){status.textContent=error.message;}
+        }));
+        dlg.append(row);
+      }
+    }catch(error){status.textContent=error.message;}
+  }
+
+  async function share(publish) {
+    if(dirty() || !draft.version) return notify('Simpan macro terlebih dahulu.');
+    try {
+      const body={id:draft.id,version:draft.version};
+      const {macro}=await request({...body,action:'export'});
+      const text=JSON.stringify(macro,null,2);
+      const dlg=modal(publish?'Bagikan ke semua member':'Ekspor JSON');
+      dlg.append(node('p','','Periksa isi dan pastikan tidak ada data pribadi.'),node('pre','template-preview',text),
+        button(publish?'Publikasikan':'Unduh JSON',async()=>{
+          try {
+            if(publish) await request({...body,action:'publish'});
+            else {
+              const a=node('a');
+              a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+              a.download='BotMC-macro.json';
+              a.click();
+              setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+            }
+            dlg.close();
+            notify(publish?'Template dipublikasikan.':'JSON siap.');
+          } catch(error){dlg.append(node('p','macro-error',error.message));}
+        },'p'));
+    } catch(error){notify(error.message);}
+  }
+
+  async function pauseAll() {
+    if(!bots.length || !confirm('Jeda semua otomatisasi pada '+bots.length+' bot Anda? Lanjutkan per bot di My Bot.')) return;
+    const result=await Promise.allSettled(bots.map(bot=>request({action:'automation',bot:bot.name,command:'pause'})));
+    const failed=result.filter(item=>item.status==='rejected').length;
+    notify(failed?failed+' bot gagal dijeda. Cek My Bot.':'Semua otomatisasi dijeda.');
+  }
+
+  let liveRuns=[];
+  function highlightRun() {
+    if (!draft || view!=='editor') return;
+    const live=liveRuns.find(row=>row.macro===draft.id && row.bot===chosenBot);
+    const run=serverRuns.find(row=>row.macro===draft.id && row.bot===chosenBot);
+    const failed=!live && run?.state==='Failed'?run.log.find(line=>line.startsWith('@node:'))?.slice(6):null;
+    for(const card of panel.querySelectorAll('.macro-node')) {
+      const current=live && card.dataset.id===live.node;
+      card.classList.toggle('is-running',!!current);
+      card.classList.toggle('is-failed',card.dataset.id===failed);
+      card.querySelector('.node-progress,.node-failure')?.remove();
+      if(current) {
+        const progress=node('progress','node-progress');
+        const item=locateStep(draft.steps,live.node)?.item;
+        if(item?.config.seconds) {
+          progress.max=item.config.seconds*1000;
+          progress.value=Math.min(progress.max,Date.now()-live.at);
+        }
+        card.append(progress);
+      } else if(card.dataset.id===failed) card.append(node('span','node-failure',run.log.at(-1)));
+    }
+    for(const wire of panel.querySelectorAll('[data-edge]')) wire.classList.toggle('active-edge',wire.dataset.edge===live?.node);
+  }
+
   function listScreen() {
     const top = node('div', 'macro-toolbar');
     const title = node('h2', '', 'Macros');
@@ -835,7 +1301,10 @@
     search.placeholder = 'Cari macro';
     search.setAttribute('aria-label', 'Cari macro');
     search.value = query;
-    top.append(title, search, button('+ New macro', newMacro, 'p'));
+    top.append(title, search);
+    if (!window.BotMCMacroDemo) top.append(button('Macro lobi', ()=>openLobby(queryParams.get('bot'))));
+    if (!window.BotMCMacroDemo) top.append(button('Template',library),button('Riwayat',()=>showHistory()),button('Stop semua',pauseAll,'module-stop'));
+    top.append(button('+ New macro', newMacro, 'p'));
     const tabs = node('div', 'macro-filters');
     const table = node('div', 'macro-table-wrap');
     const refresh = () => {
@@ -852,7 +1321,9 @@
       tab.setAttribute('aria-pressed', String(name === filter));
       tabs.append(tab);
     }
-    panel.append(top, node('p','macro-summary',macros.length + ' macro · ' + macros.filter(m => m.auto).length + ' Auto'), tabs, table);
+    const ribbon=node('div','lobby-ribbon');
+    lobbyPreview(ribbon,bots.find(b=>b.name===queryParams.get('bot'))||bots[0]);
+    panel.append(top,ribbon, node('p','macro-summary',macros.length + ' macro · ' + macros.filter(m => m.auto).length + ' Auto'), tabs, table);
     refresh();
   }
 
@@ -951,13 +1422,16 @@
       return menu;
     }
     let category;
+    if (role==='step' && copiedSteps.length) items.append(button('Tempel rangkaian',()=>choose('Paste')));
     for (const type of catalog[role]) {
       if ((type === 'If' || blocks.includes(type)) && depth >= 8) continue;
       if (groups[role][type] !== category) {
         category = groups[role][type];
         items.append(node('small', 'macro-picker-group', category));
       }
-      items.append(button(type, () => choose(type)));
+      const option=button(type,()=>choose(type));
+      option.prepend(symbol(iconMap[type]||'plug-connected'));
+      items.append(option);
     }
     search.addEventListener('input', () => {
       const query = search.value.trim().toLowerCase();
@@ -997,11 +1471,65 @@
     });
     return menu;
   }
+  let copiedSteps=[];
   function insertion(line, index, depth) {
     return picker('+', 'step', type => {
+      if (type==='Paste') {
+        const copies=structuredClone(copiedSteps);
+        if (count(copies)+count(draft.steps)>100 || copies.some(item=>nesting(item)+depth>8)) return notify('Rangkaian melebihi batas.');
+        function renew(item) {
+          item.id=crypto.randomUUID();
+          for(const child of [...item.body||[],...item.yes||[],...item.no||[]]) renew(child);
+        }
+        copies.forEach(renew);
+        return updateDraft(()=>line.splice(index,0,...copies));
+      }
       const entry = make(type);
       updateDraft(() => { line.splice(index, 0, entry); selection = entry.id; });
     }, depth);
+  }
+
+  function inventoryPicker(item) {
+    const bot=chosenBot;
+    const check=item.config.check;
+    const menu=item.type==='Use GUI' || check==='Window slot holds item' ||
+      (item.type==='Set variable' && item.config.source==='GUI price');
+    const holder=node('div');
+    const load=button((menu ? 'Baca menu ' : 'Baca item ')+bot,async()=>{
+      load.disabled=true;
+      try {
+        const result=await request({action:'items',bot,menu});
+        if (!holder.isConnected || chosenBot!==bot) return;
+        const choices=result.items.filter(entry=>{
+          if (item.type==='Use inventory' && (entry.slot<9 || entry.slot>44)) return false;
+          if (['Hold item','Use inventory'].includes(item.type) && entry.protected &&
+              !entry.customName && entry.modelData==null) return false;
+          return true;
+        });
+        if (!choices.length) return notify('Belum ada item yang cocok di '+bot+'.');
+        const picker=node('select');
+        picker.append(new Option('Pilih item…',''));
+        for (const [index,entry] of choices.entries()) {
+          const model=entry.modelData==null ? '' : ' #'+entry.modelData;
+          picker.append(new Option(entry.slot+' · '+(entry.customName || entry.item)+model,String(index)));
+        }
+        picker.onchange=()=>{
+          if (picker.value==='') return;
+          const entry=choices[Number(picker.value)];
+          updateDraft(()=>{
+            item.config.item=entry.item;
+            item.config.customName=entry.customName;
+            item.config.modelData=entry.modelData ?? '';
+            if (options(item).some(([key])=>key==='slot')) item.config.slot=entry.slot;
+          });
+        };
+        holder.replaceChildren(label('Item dari '+bot,picker));
+      } catch (error) {
+        if (holder.isConnected) notify(error.message);
+      } finally { load.disabled=false; }
+    });
+    holder.append(load);
+    return holder;
   }
 
   function editor() {
@@ -1013,28 +1541,8 @@
     name.placeholder = 'Nama macro';
     name.setAttribute('aria-label', 'Nama macro');
     if (errors.has('name')) name.setAttribute('aria-invalid', 'true');
-    const group = node('details', 'macro-assignment');
     const assigned = targets(draft);
-    group.append(node('summary', '', draft.assignment.mode === 'allAccessible' ? 'Semua bot (' + assigned.length + ')' : assigned.length === 1 ? assigned[0].name : assigned.length ? assigned.length + ' bot' : 'Pilih bot'));
-    group.append(label('Server', node('span', '', 'Server BotMC saat ini')));
-    group.append(label('Cakupan bot', select(['Semua bot', 'Pilih bot'], draft.assignment.mode === 'allAccessible' ? 'Semua bot' : 'Pilih bot',
-      mode => updateDraft(() => { draft.assignment.mode = mode === 'Semua bot' ? 'allAccessible' : 'explicit'; }))));
-    if (draft.assignment.mode === 'explicit') {
-      const names = new Set([...bots.map(bot => bot.name), ...draft.assignment.bots]);
-      for (const name of names) {
-        const box = node('input');
-        box.type = 'checkbox';
-        box.checked = draft.assignment.bots.includes(name);
-        box.addEventListener('change', () => {
-          updateDraft(() => {
-            draft.assignment.bots = box.checked ? [...draft.assignment.bots, name] : draft.assignment.bots.filter(bot => bot !== name);
-          });
-          panel.querySelector('.macro-assignment').open = true;
-        });
-        group.append(label(name + (bots.some(bot => bot.name === name) ? '' : ' · akses berubah'), box));
-      }
-    }
-    if (errors.has('bots')) group.append(node('small', 'macro-error', errors.get('bots')));
+    const group = botAssignment(assigned);
     const actions = node('details', 'macro-menu');
     actions.append(node('summary', '', '⋯'),
       window.BotMCMacroDemo ? disabled('Run now') : button('Run now',() => {
@@ -1046,6 +1554,8 @@
         const result = await serverAction('dry',draft.id,{macro:draft});
         if (result) notify('Dry run · ' + (result.trace.join(' → ') || 'Tidak ada step'));
       }));
+    if (!window.BotMCMacroDemo) actions.append(button('Riwayat',()=>showHistory(draft.id)),button('Ekspor JSON',()=>share(false)),
+      button('Bagikan template',()=>share(true)),button('Stop semua bot',pauseAll));
     const trigger = button(describe(draft.trigger) || draft.trigger.type, () => { selection = draft.trigger.id; redrawEditor(); }, 'macro-trigger');
     const back = button('‹ Macros', leave, 'macro-back');
     const brand = node('strong', 'macro-brand', 'BotMC');
@@ -1054,7 +1564,8 @@
     const identity = node('div', 'macro-identity');
     identity.append(brand, back, name);
     const scope = node('div', 'macro-scope');
-    scope.append(group, trigger);
+    scope.append(group);
+    if(window.BotMCMacroDemo) scope.append(trigger);
     const saveButton = button('Save', save, 'p');
     saveButton.disabled = !assigned.length;
     if (!assigned.length) saveButton.title = 'Pilih minimal satu bot';
@@ -1101,9 +1612,15 @@
       el.dataset.category = category;
       el.dataset.role = kind;
       const glyph = node('i', 'macro-node-icon');
-      const icon = { Communication: 'chat', Inventory: 'utility', Logic: 'macros', Clicking: 'bots' }[category];
-      if (icon) glyph.append(document.querySelector('#memberNav [data-view="' + icon + '"] svg').cloneNode(true));
-      else glyph.classList.add('macro-clock');
+      glyph.append(symbol(iconMap[item.type]||'plug-connected'));
+      const texture=item.config.item || item.config.block;
+      if (texture && /^[a-z0-9_]{1,64}$/.test(texture)) {
+        const image=node('img');
+        image.alt='';
+        image.onload=()=>glyph.replaceChildren(image);
+        image.src='/assets/macro-item/'+texture;
+      }
+      el.dataset.type=item.type;
       glyph.setAttribute('aria-hidden', 'true');
       const content = node('div', 'macro-node-copy');
       content.append(node('strong', '', item.type), node('span', '', item.cut ? 'Not connected' : describe(item) || category));
@@ -1164,10 +1681,15 @@
         });
       }, groups[role])));
       if (selected.yes?.length || selected.no?.length || selected.body?.length) inspector.querySelector('select').disabled = true;
-      for (const [key, caption, type, initial] of options(selected)) {
+      const settings=options(selected);
+      if (chosenBot && !window.BotMCMacroDemo && settings.some(([key])=>key==='customName')) {
+        inspector.append(inventoryPicker(selected));
+      }
+      for (const [key, caption, type, initial] of settings) {
         const onChange = value => {
           updateDraft(() => {
             selected.config[key] = type === 'number' && value !== '' ? Number(value) : value;
+            if (key==='source' && ['Calculation','GUI price'].includes(value)) selected.config.valueType='Number';
             populate(selected);
           }, false);
           if (Array.isArray(type)) redrawEditor('macro-field-' + key);
@@ -1186,6 +1708,15 @@
         }
         inspector.append(field);
       }
+      const hints = {
+        'Place block':'Isi koordinat ruang kosong. Gunakan Hold item lebih dulu untuk memegang blok biasa. Bot menunggu perubahan blok dan stok.',
+        'Hold item':'Untuk item dengan metadata, isi nama custom atau CustomModelData agar bot memilih varian yang tepat.',
+        'Use inventory':'Untuk item dengan metadata, cocokkan nama custom atau CustomModelData sebelum memindahkan.',
+        Drop:'Item dengan metadata dilindungi dari Drop.',
+        'Drop all':'Bot melewati item dengan metadata, termasuk perlengkapan custom.',
+        'Enable auto eat':'Berlaku selama sesi ini. Bot memilih makanan biasa saat jeda aman. Jika hotbar penuh, blok biasa di slot tidak aktif bisa bertukar tempat dengan makanan di tas. Gunakan trigger Join untuk mengaktifkan kembali setelah login.',
+      };
+      if (hints[selected.type]) inspector.append(node('p','macro-preview',hints[selected.type]));
       if (role === 'trigger') {
         if (selected.type === 'Inventory full') {
           const initial = node('input');
@@ -1215,7 +1746,11 @@
     again.dataset.macroHistory = 'redo';
     undo.title = 'Undo';
     again.title = 'Redo';
-    tools.append(undo, again);
+    tools.append(undo, again,button('Rapikan',()=>{
+      camera=null;
+      zoom=1;
+      updateDraft(()=>{delete draft.positions;});
+    },'layout-reset'));
     const counter = node('small', 'macro-count', count(draft.steps) + ' / 100 step');
     toolbar.insertBefore(counter, testing);
     const workspace = node('div', 'macro-workspace');
@@ -1244,8 +1779,6 @@
         selection = draft.trigger.id;
         redrawEditor();
       },'phone-when'));
-      group.querySelector('summary').textContent = draft.assignment.mode === 'allAccessible'
-        ? 'Semua bot (' + assigned.length + ')' : assigned.map(bot => bot.name).join(', ') || 'Pilih bot';
       setting('Bots',group);
       scope.remove();
       counter.remove();
@@ -1290,7 +1823,10 @@
     }
     if (matchMedia('(max-width: 740px)').matches) mobile.append(outline(draft.steps,0));
     workspace.append(mobile,shell, tools);
-    panel.append(toolbar, workspace);
+    const ribbon=node('div','lobby-ribbon');
+    const selectedBot=bots.find(b=>b.name===chosenBot) || bots[0];
+    if(selectedBot) lobbyPreview(ribbon,selectedBot);
+    panel.append(toolbar,ribbon,workspace);
     if (smallScreen.matches) panel.append(testing);
     viewport.setAttribute('aria-label', 'Seret node untuk memindahkan. Seret ruang kosong untuk pan. Ctrl + roda mouse untuk zoom.');
     requestAnimationFrame(() => {
@@ -1305,7 +1841,7 @@
   let phoneCanvas = false;
   const smallScreen = matchMedia('(max-width: 740px)');
   smallScreen.addEventListener('change', () => {
-    if (view === 'editor' && draft) { camera = null; zoom = 1; render(); }
+    if (view === 'editor' && draft && !panel.querySelector('dialog[open]')) { camera = null; zoom = 1; render(); }
   });
   function statusOf(macro) {
     if (!window.BotMCMacroDemo) {
@@ -1349,18 +1885,18 @@
     if (!assigned.some(b => b.name === chosenBot)) chosenBot = assigned[0]?.name;
     const bot = assigned.find(b => b.name === chosenBot);
     const running = window.BotMCMacroDemo ? active?.id === draft.id : testingChosenBot();
-    const test = button(running ? 'Stop test run' : '▷ Test on ' + (chosenBot || '…'), () => {
+    const test = button(running ? 'Stop test run' : '▷ Test on ' + (bot?.displayName || '…'), () => {
       if (!window.BotMCMacroDemo) {
         if (!running && dirty()) return notify('Simpan perubahan sebelum Test.');
         void serverAction(running ? 'stop' : 'test',draft.id,running ? {bot:chosenBot,mode:'Test'} : {bot:chosenBot,version:draft.version});
       } else if (running) active.controller.abort();
       else simulate(false);
     });
-    test.disabled = !running && (!bot || !['survival','fishing'].includes(bot.state) || !!active);
+    test.disabled = !running && (!bot || !['survival','acid','fishing'].includes(bot.state) && !(bot.state==='lobby' && bot.lobbyReady) || !!active);
     test.title = test.disabled ? 'Pilih bot online atau tunggu simulasi selesai' : window.BotMCMacroDemo ? 'Simulasi versi tersimpan' : 'Jalankan versi tersimpan pada bot';
     block.append(test);
     if (assigned.length > 1) {
-      const picker = select(assigned.map(b=>b.name), chosenBot, value => { chosenBot = value; redrawEditor(); });
+      const picker = selectBots(assigned, chosenBot, value => { chosenBot = value; redrawEditor(); });
       picker.setAttribute('aria-label','Bot simulasi');
       block.append(picker);
     }
@@ -1471,6 +2007,13 @@
       redrawEditor();
     }, '✎');
     if (steps) {
+      if (steps===draft.steps && !window.BotMCMacroDemo) action('Test mulai di sini',()=>{
+        if (dirty() || !draft.version || !chosenBot) return notify('Simpan macro dan pilih bot terlebih dahulu.');
+        if (confirm('Jalankan '+item.type+' dan semua langkah berikutnya pada '+chosenBot+'?')) {
+          void serverAction('test',draft.id,{bot:chosenBot,version:draft.version,startAt:item.id});
+        }
+      },'▷');
+      action('Salin rangkaian',()=>{copiedSteps=structuredClone(steps.slice(index));notify('Rangkaian disalin.');},'⧉');
       action('Duplicate step', () => {
         if (count(draft.steps) + count([item]) > 100) return notify('Maksimum 100 step.');
         const copy = structuredClone(item);
@@ -1505,10 +2048,17 @@
     menu.addEventListener('toggle', () => { if (!menu.matches(':popover-open')) menu.remove(); });
   }
 
-  let serverRuns = [], refreshing = false, mutating = false;
+  let serverRuns = [], meals = [], refreshing = false, mutating = false;
+  let requestVersion = 0;
+  function mealText() {
+    return meals.map(row=>row.bot+' · Auto eat · '+(row.status || 'Aktif')).join(' | ');
+  }
   function runText() {
-    return serverRuns.filter(run => run.macro === draft?.id).slice(0,4)
-      .map(run => [run.bot,run.mode,run.state,...run.log].join(' · ')).join(' | ');
+    const live=liveRuns.find(run=>run.macro===draft?.id && run.bot===chosenBot);
+    const vars=Object.entries(live?.variables || {}).map(([key,value])=>key+' = '+value);
+    const recent=serverRuns.filter(run => run.macro === draft?.id).slice(0,2)
+      .map(run => [run.bot,run.mode,run.state,...run.log.filter(line=>!line.startsWith('@node:')).slice(-4)].join(' · '));
+    return [...vars,...recent].join(' | ');
   }
   async function request(body) {
     const headers = {'x-requested-with':'dash'};
@@ -1519,19 +2069,26 @@
     return result;
   }
   async function refreshServer() {
-    if (!accountKey || panel.hidden || refreshing) return;
+    if (!accountKey || panel.hidden || refreshing || panel.querySelector('dialog[open]')) return;
     refreshing = true;
+    const version = ++requestVersion;
     try {
       const data = await request();
+      if (version!==requestVersion || panel.querySelector('dialog[open]')) return;
+      meals = data.meals || [];
+      const mealLog = panel.querySelector('[data-meal-log]');
+      if (mealLog && mealLog.textContent!==mealText()) mealLog.textContent=mealText();
       const changed = JSON.stringify(macros) !== JSON.stringify(data.macros);
       const oldActive = testingChosenBot();
       macros = data.macros;
       serverRuns = data.runs;
+      liveRuns = data.live || [];
+      highlightRun();
       lastRun.clear();
       for (const run of serverRuns) if (!lastRun.has(run.macro)) lastRun.set(run.macro,new Date(run.start).toLocaleTimeString('id-ID'));
       if (view === 'list') {
         const table = panel.querySelector('.macro-table-wrap');
-        if (changed) render();
+        if (changed && !panel.querySelector('dialog[open]')) render();
         else if (table && !table.contains(document.activeElement) && !table.querySelector('details[open]')) {
           rows(macros.filter(item => matchesFilter(item) && item.name.toLowerCase().includes(query.trim().toLowerCase())),table);
         }
@@ -1545,13 +2102,17 @@
       if (data.problems?.length) notify('Macro dinonaktifkan karena data tersimpan tidak valid · ' + data.problems.map(row=>row.id).join(', '));
     } catch (error) {
       if (panel.querySelector('[role="status"]')) notify(error.message);
-    } finally { refreshing = false; }
+    } finally { if (version===requestVersion) refreshing = false; }
   }
   async function serverAction(action,id,extra) {
     if (mutating) return;
     mutating = true;
     try {
+      const account = accountKey;
       const result = await request({action,id,...extra});
+      if (account!==accountKey) return;
+      refreshing=false;
+      requestVersion++;
       await refreshServer();
       if (result.skipped?.length) notify('Bot dilewati karena offline, kontrol manual, atau antrean penuh · ' + result.skipped.join(', '));
       return result;
@@ -1565,7 +2126,8 @@
     panel.dataset.screen = view;
     if (view === 'editor') editor();
     else listScreen();
-    panel.append(node('p', 'macro-preview', window.BotMCMacroDemo ? 'Simulasi lokal · Pesan hanya tampil di log' : 'Macro · Log eksekusi bot'));
+    if(window.BotMCMacroDemo) panel.append(node('p','macro-preview','Simulasi lokal · Pesan hanya tampil di log'));
+    highlightRun();
     if (view === 'editor') {
       if (window.BotMCMacroDemo) panel.append(simulationBar());
       else {
@@ -1576,6 +2138,11 @@
         panel.append(log);
       }
     }
+    if (!window.BotMCMacroDemo) {
+      const mealLog=node('output','macro-sim',mealText());
+      mealLog.dataset.mealLog='';
+      panel.append(mealLog);
+    }
     if (view === 'editor' && smallScreen.matches) panel.append(panel.querySelector('.macro-test'));
     const status = node('p', 'macro-feedback', flash);
     status.setAttribute('role', 'status');
@@ -1584,11 +2151,18 @@
   window.BotMCMacros = { update(data) {
     if (!data.profile?.id) return;
     const nextKey = 'botmc:macro-preview:v1:' + data.profile.id;
-    const nextBots = data.bots.map(({ name, state }) => ({ name, state: state || 'status belum diketahui' }));
+    const nextBots = data.bots.map(({ name, displayName, state, lobbyReady, auth, username, head, modules }) => ({ name, displayName:displayName || name, lobbyReady, auth, username, head, modules, state: state || 'status belum diketahui' }));
     const changed = JSON.stringify(nextBots) !== JSON.stringify(bots);
     bots = nextBots;
     if (nextKey !== accountKey) {
+      copiedSteps=[];
       accountKey = nextKey;
+      requestVersion++;
+      refreshing=false;
+      serverRuns=[];
+      liveRuns=[];
+      meals=[];
+      lastRun.clear();
       macros = read(accountKey, window.BotMCMacroDemo?.macros || []);
       draft = null;
       view = 'list';
@@ -1599,7 +2173,10 @@
       if (previous?.draft) open(previous.draft, previous.baseline);
       else if (location.hash === '#canvas' && macros.length) open(macros[0]);
       else render();
-      if (!window.BotMCMacroDemo) void refreshServer();
+      if (!window.BotMCMacroDemo) {
+        if(queryParams.get('lobby')) openLobby(queryParams.get('lobby'));
+        else void refreshServer();
+      }
     } else if (changed && view === 'list') {
       rows(macros.filter(item => matchesFilter(item) && item.name.toLowerCase().includes(query.trim().toLowerCase())),
         panel.querySelector('.macro-table-wrap'));

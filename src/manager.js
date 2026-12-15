@@ -1,4 +1,5 @@
 'use strict';
+const { settings } = require('./automation');
 const { Session } = require('./session');
 const { normalizeBot, modeParams, MODES, clamp } = require('./config');
 
@@ -38,6 +39,22 @@ class BotInstance {
   }
 
   get name() { return this.cfg.name; }
+  get displayName() {
+    if (this.cfg.auth !== 'microsoft') return this.name;
+    return this.session?.profileName || this.cfg.profileName || 'Akun Microsoft · ' + this.name.slice(-4);
+  }
+
+  saveMicrosoftProfile(profileName) {
+    if (profileName !== undefined && !/^[A-Za-z0-9_]{1,16}$/.test(profileName)) return;
+    const previous = this.cfg.profileName;
+    if (previous === profileName) return;
+    this.cfg.profileName = profileName;
+    try { this.env.saveConfig(); }
+    catch {
+      this.cfg.profileName = previous;
+      this.log('Nama profil Minecraft gagal disimpan.');
+    }
+  }
   log(...a) { console.log(`[${this.name}]`, ...a); }
 
   viewDistance() {
@@ -61,7 +78,10 @@ class BotInstance {
     const s = this.session;
     const b = s && s.bot;
     return {
-      name: this.name, username: b?.username || this.cfg.username, state: this.state, wantRun: this.wantRun,
+      lobbyReady: !!(s?.booted && s.stayInLobby && !s.dead),
+      name: this.name, displayName: this.displayName,
+      username: this.cfg.auth === 'microsoft' ? s?.profileName || this.cfg.profileName : b?.username || this.cfg.username,
+      state: this.state, wantRun: this.wantRun,
       mode: this.cfg.mode, modeLabel: MODES[this.cfg.mode].label,
       vd: this.viewDistance(), effVd: this.effectiveViewDistance(), maxVd: this.env.limits.maxViewDistance,
       fishing: this.cfg.fishing, fishingOn: !!(s && s.fishingEnabled && !s.manual && !s.macroControl), watch: this.cfg.watch,
@@ -97,7 +117,7 @@ class BotInstance {
 
   sendChat(text) {
     const b = this.session && this.session.bot;
-    if (!b?.entity || this.session.dead || !['lobby', 'survival', 'fishing', 'manual'].includes(this.state)) return { ok: false, error: 'bot belum terhubung' };
+    if (!b?.entity || this.session.dead || !['lobby', 'survival', 'acid', 'fishing', 'manual'].includes(this.state)) return { ok: false, error: 'bot belum terhubung' };
     text = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 250);
     if (!text) return { ok: false, error: 'pesan kosong' };
     const t = Date.now();
@@ -116,6 +136,8 @@ class BotInstance {
   start(delayMs) {
     if (this.cfg.auth === 'disabled' || this.session) return;
     this.wantRun = true;
+    this.refreshMinecraftToken = false;
+    this.lastError = '';
     clearTimeout(this.cleanupTimer);
     this.cleanupTimer = null;
     clearTimeout(this.reconnectTimer);
@@ -127,12 +149,15 @@ class BotInstance {
     if (!this.wantRun || this.session) return;
     this.setState('connecting');
     const s = (this.session = new Session(this));
+    s.deviceOwner=this.deviceOwner;
+    this.deviceOwner=null;
     try { s.start(); } catch (e) { this.onSessionEnd(s, 'start error: ' + e.message, {}); }
   }
 
   onSessionEnd(sess, reason, opts) {
     if (sess !== this.session) return;
     const stable = sess.booted && Date.now() - sess.startedAt > 90000;
+    const deviceOwner = sess.deviceOwner;
     sess.destroy(reason);
     this.session = null;
     this.env.refreshOwn?.();
@@ -140,7 +165,9 @@ class BotInstance {
     this.log('Terputus:', this.lastError);
     this.emitEvent({ type: 'bot', text: 'Terputus: ' + this.lastError, alert: false });
 
-    if (!this.wantRun || opts.authFailed) {
+    const policy=settings(this.cfg);
+    if (!this.wantRun || opts.authFailed || (opts.javaRejected && this.refreshMinecraftToken) || (!opts.fatal && (!policy.reconnect || policy.paused || sess.emergencyStop ||
+        (stable ? 0 : this.attempts) >= policy.retries))) {
       this.wantRun = false;
       return this.setState('stopped');
     }
@@ -150,7 +177,12 @@ class BotInstance {
       this.env.scheduleTemporaryCleanup?.(this);
       return this.setState('banned');
     }
-    this.attempts = stable ? 0 : this.attempts + 1;
+    if (opts.javaRejected) {
+      this.refreshMinecraftToken = true;
+      this.deviceOwner = deviceOwner;
+      this.lastError = 'Server menolak sesi. Bot sedang memperbarui token Minecraft Java dan mencoba sekali lagi.';
+    }
+    this.attempts = stable ? 1 : this.attempts + 1;
     const base = Math.min(300, 5 * 2 ** Math.min(this.attempts, 6));
     const delay = (base + Math.random() * 5) * 1000 * (opts.slow ? 2 : 1);
     this.nextRetryAt = Date.now() + delay;
@@ -160,6 +192,7 @@ class BotInstance {
   }
 
   stop() {
+    this.deviceOwner=null;
     this.wantRun = false;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -177,6 +210,7 @@ class BotInstance {
 
   setFishing(on) {
     this.cfg.fishing = !!on;
+    if (on && this.cfg.automation) this.cfg.automation.hit=false;
     if (this.session) this.session.setFishing(!!on);
     this.env.saveConfig();
     this.hub.emit('status', this.status());
@@ -238,6 +272,7 @@ class Manager {
     try { this.env.saveConfig(); }
     catch (error) { configs.splice(configIndex, 0, instance.cfg); throw error; }
     instance.stop();
+    require('./account-cache').clearAccount(instance.cfg);
     clearTimeout(instance.cleanupTimer);
     instance.cleanupTimer = null;
     this.list.splice(index, 1);

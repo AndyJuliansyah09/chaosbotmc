@@ -1,6 +1,7 @@
 'use strict';
 
-const itemName = value => String(value ?? '').trim().toLowerCase().replace(/^minecraft:/,'');
+const {itemName} = require('./macro-items');
+const {itemInfo} = require('./items');
 
 function validateInventoryEvent({item,amount = 1}) {
   if (typeof item !== 'string' || !/^(?:minecraft:)?[a-z0-9_]+$/i.test(item.trim()) ||
@@ -9,10 +10,27 @@ function validateInventoryEvent({item,amount = 1}) {
   }
 }
 
+function inventoryKey({item,customName,modelData}) {
+  const model = modelData==null || modelData==='' ? null : Number(modelData);
+  return JSON.stringify([itemName(item),customName?.trim() || '',model]);
+}
+
 function observeInventory(inventory, onChange) {
   function totals() {
     const result = new Map();
-    for (const item of inventory.items()) result.set(item.name,(result.get(item.name) || 0)+item.count);
+    for (const entry of inventory.items()) {
+      function add(customName,modelData) {
+        const key=inventoryKey({item:entry.name,customName,modelData});
+        result.set(key,(result.get(key) || 0)+entry.count);
+      }
+      add();
+      const info=itemInfo(entry);
+      if (info?.title) add(info.title);
+      if (info?.cmd!=null) {
+        add('',info.cmd);
+        if (info.title) add(info.title,info.cmd);
+      }
+    }
     return result;
   }
 
@@ -22,10 +40,13 @@ function observeInventory(inventory, onChange) {
     pending = undefined;
     const before = previous;
     const after = previous = totals();
-    for (const name of new Set([...before.keys(),...after.keys()])) {
-      const delta = (after.get(name) || 0)-(before.get(name) || 0);
-      if (delta) onChange(delta > 0 ? 'Item appears' : 'Item disappears',{item:name,amount:Math.abs(delta)});
+    const added=new Map(), removed=new Map();
+    for (const key of new Set([...before.keys(),...after.keys()])) {
+      const delta = (after.get(key) || 0)-(before.get(key) || 0);
+      if (delta) (delta>0 ? added : removed).set(key,Math.abs(delta));
     }
+    if (added.size) onChange('Item appears',{changes:added});
+    if (removed.size) onChange('Item disappears',{changes:removed});
   }
   function schedule() {
     // One inventory packet can update many slots, including both ends of a move.
@@ -45,4 +66,4 @@ function observeInventory(inventory, onChange) {
   };
 }
 
-module.exports = {itemName,validateInventoryEvent,observeInventory};
+module.exports = {inventoryKey,validateInventoryEvent,observeInventory};

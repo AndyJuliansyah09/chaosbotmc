@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { whatsappSender } = require('./src/members');
 
-process.loadEnvFile(path.join(__dirname, '../../outputs/.env'));
+if (!process.env.BOTMC_WAHA_HMAC_KEY || !process.env.WAHA_API_KEY) process.loadEnvFile(path.join(__dirname, '../../outputs/.env'));
 const loginKey = process.env.BOTMC_WAHA_HMAC_KEY;
 const apiKey = process.env.WAHA_API_KEY;
 if (!loginKey || !apiKey) throw new Error('Kunci WAHA lokal belum tersedia.');

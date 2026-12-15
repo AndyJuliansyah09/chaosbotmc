@@ -1,5 +1,7 @@
 'use strict';
 
+const {calculate,validatePrice} = require('./macro-values');
+const {matchesItem} = require('./macro-items');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { matchesWindow,validateWindowFilters } = require('./macro-gui');
 const { heldItem,remainingDurability,validateMining } = require('./macro-mining');
@@ -29,10 +31,16 @@ function convertValue(raw,type) {
   throw Error('Nilai variabel bukan '+type+' yang valid.');
 }
 
-function validateVariable({name,source,valueType,value}) {
+function validateVariable(config) {
+  const {name,source,valueType,value} = config;
   if (typeof name !== 'string' || !/^[a-zA-Z_]\w{0,63}$/.test(name) ||
-      !['Manual','Trigger chat'].includes(source) || !['Text','Number','Boolean'].includes(valueType)) {
+      !['Manual','Trigger chat','Calculation','GUI price'].includes(source) || !['Text','Number','Boolean'].includes(valueType)) {
     throw Error('Sumber variabel belum didukung atau nama tidak valid.');
+  }
+  if (source==='Calculation' || source==='GUI price') {
+    if (valueType==='Boolean') throw Error(source+' · pilih tipe Number atau Text.');
+    if (source==='Calculation') calculate(config.expression);
+    else validatePrice(config);
   }
   if (source === 'Manual') {
     if (typeof value === 'string' && value.includes('{{')) {
@@ -150,13 +158,12 @@ function evaluate(config, client, variables, motion, sign) {
   const worldCheck = worldChecks.get(check) ?? entityChecks.get(check);
   if (worldCheck) return worldCheck.test(config,client);
   if (check === 'Tool is worn') {
-    const remaining = remainingDurability(client,heldItem(client,config.hand),config.item);
+    const remaining = remainingDurability(client,heldItem(client,config.hand),config);
     return remaining !== null && remaining <= config.remaining;
   }
   if (check === 'Has an item' || check === 'Item is gone') {
     if (!client.inventory) return false;
-    const name = nameFilter(config.item);
-    const count = client.inventory.items().reduce((total,item) => total + (item.name === name ? item.count : 0),0);
+    const count = client.inventory.items().reduce((total,item) => total + (matchesItem(item,config) ? item.count : 0),0);
     return check === 'Has an item' ? count >= config.minimum : count === 0;
   }
   if (windowChecks.has(check) && !matchesWindow(client.currentWindow,config)) return false;
@@ -167,7 +174,7 @@ function evaluate(config, client, variables, motion, sign) {
     if (!(slot >= 0 && slot < size)) return false;
     const item = window.slots[slot];
     if (check.endsWith('is empty')) return !item;
-    return !!item && item.name === nameFilter(config.item) && item.count >= (config.amount ?? 1);
+    return matchesItem(item,config) && item.count >= (config.amount ?? 1);
   }
   const a = lookup(variables,config.variable);
   const b = interpolate(config.operand,variables);

@@ -54,6 +54,7 @@ function normalizeBot(b, name) {
       auth,
       authId: auth === 'microsoft'
         ? (/^[a-f0-9-]{36}$/i.test(b.authId) ? b.authId : randomUUID()) : undefined,
+      profileName: auth === 'microsoft' && /^[A-Za-z0-9_]{1,16}$/.test(b.profileName ?? '') ? b.profileName : undefined,
       password: b.password || '',
       passwordEnc: b.passwordEnc || '',
       owner: b.owner || '',
@@ -63,6 +64,7 @@ function normalizeBot(b, name) {
       fishing: b.fishing !== false,
       watch: b.watch !== false,
       debug: !!b.debug,
+      automation: b.automation,
       lobby: Object.assign({ enabled: true, hotbar: 4, slot: 11 }, b.lobby),
       fishingOpts: Object.assign(
         { eatBelow: 14, rodMinLeft: 6, reelDelay: 120, recastDelay: 600, biteTimeoutMs: 40000 },

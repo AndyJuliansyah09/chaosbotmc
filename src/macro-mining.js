@@ -2,8 +2,8 @@
 
 const { setTimeout: sleep } = require('node:timers/promises');
 const { Vec3 } = require('vec3');
+const {matchesItem} = require('./macro-items');
 
-const itemId = name => String(name ?? '').trim().toLowerCase().replace(/^minecraft:/,'');
 const handNames = new Map([['Main hand','hand'],['Off hand','off-hand']]);
 const coordinates = /^(-?\d+)\s+(-?\d+)\s+(-?\d+)$/;
 
@@ -18,7 +18,7 @@ function validateMining(type, config, templates = true) {
   }
   if (type === 'Hold item' || type === 'Tool durability') {
     if (!handNames.has(config.hand)) throw Error(type+' · pilih tangan.');
-    if (!(type === 'Tool durability' && !config.item) &&
+    if (!(type === 'Tool durability' && (config.item==null || config.item==='')) &&
         (typeof config.item !== 'string' || (!/^(?:[\w.-]+:)?[a-z_0-9]+$/.test(config.item.trim()) && !(templates && type === 'Hold item' && /\{\{/.test(config.item))))) {
       throw Error(type+' · Item ID tidak valid.');
     }
@@ -52,8 +52,9 @@ function heldItem(client, hand) {
 }
 
 function remainingDurability(client, item, expected) {
-  if (!item || (expected && itemId(expected) !== itemId(item.name))) return null;
-  const max = item.maxDurability || client.registry.items[item.type]?.maxDurability;
+  if (!matchesItem(item,expected)) return null;
+  const customMax = item.components?.find(c=>['max_damage','minecraft:max_damage'].includes(c.type))?.data;
+  const max = customMax ?? (item.maxDurability || client.registry?.items?.[item.type]?.maxDurability);
   return Number.isFinite(max) && max > 0 ? Math.max(0,max-(item.durabilityUsed ?? 0)) : null;
 }
 
@@ -73,7 +74,7 @@ function createMiningRun(client, controller, check, log, stops) {
       if (!item) {
         if (lastTool.has(stop.id)) controller.abort('Tool durability · '+lastTool.get(stop.id)+' lepas atau hancur.');
       } else {
-        const remaining = remainingDurability(client,item,config.item);
+        const remaining = remainingDurability(client,item,config);
         if (remaining === null) {
           if (hold && lastTool.has(stop.id)) {
             controller.abort('Tool durability · '+lastTool.get(stop.id)+' diganti saat menambang.');
@@ -98,14 +99,15 @@ function createMiningRun(client, controller, check, log, stops) {
     if (config.hand === 'Off hand' && client.supportFeature('doesntHaveOffHandSlot')) {
       throw Error('Off hand tidak tersedia pada versi Minecraft ini.');
     }
-    const name = itemId(config.item);
-    if (itemId(held(config.hand)?.name) !== name) {
-      const item = client.inventory.items().find(entry => itemId(entry.name) === name);
+    if (client.inventory.selectedItem) throw Error('Hold item · kursor inventory masih memegang item.');
+    if (!matchesItem(held(config.hand),config,true)) {
+      const candidates = client.inventory.items().filter(entry => matchesItem(entry,config,true));
+      const item = candidates.find(entry=>entry.slot>=client.QUICK_BAR_START) ?? candidates[0];
       if (!item) throw Error('Item tidak ditemukan · '+config.item);
       await client.equip(item,handNames.get(config.hand));
     }
     const inHand = held(config.hand);
-    if (itemId(inHand?.name) !== name) throw Error('Gagal memegang item · '+config.item);
+    if (!matchesItem(inHand,config,true)) throw Error('Gagal memegang item · '+config.item);
     checkDurability();
     check();
     log('Item dipegang · '+inHand.name+' · '+config.hand);
@@ -120,7 +122,8 @@ function createMiningRun(client, controller, check, log, stops) {
     const session = hold;
     if (!session) return;
     hold = undefined;
-    cancel(session);
+    if (session.awaitingServer && !signal.aborted) session.releasing=true;
+    else cancel(session);
     await session.task;
     if (report) log('Klik kiri dilepas.');
   }
@@ -159,6 +162,34 @@ function createMiningRun(client, controller, check, log, stops) {
     return current;
   }
 
+  async function digConfirmed(session,limit) {
+    const block=session.block;
+    let confirmed = false;
+    function update(position,name) {
+      if (position.equals(block.position)) confirmed = ['air','cave_air','void_air'].includes(name);
+    }
+    client.on('macroServerBlock',update);
+    try {
+      await client.dig(block,'ignore');
+      // Mineflayer resolves dig() immediately after predicting air locally.
+      session.awaitingServer=true;
+      const deadline = performance.now()+2500;
+      while (!confirmed) {
+        limit.throwIfAborted();
+        check();
+        if (performance.now()>=deadline) throw Error('Blok pecah belum dikonfirmasi server.');
+        await sleep(25,null,{signal:limit});
+      }
+      client.emit('macroMined',block.name);
+    } finally {
+      if (session.awaitingServer && !confirmed && limit.aborted && !signal.aborted) {
+        controller.abort('Konfirmasi blok pecah terputus.');
+      }
+      session.awaitingServer=false;
+      client.removeListener('macroServerBlock',update);
+    }
+  }
+
   function start(config) {
     validateMining('Hold left click',config,false);
     if (hold) throw Error('Klik kiri masih ditahan.');
@@ -189,10 +220,11 @@ function createMiningRun(client, controller, check, log, stops) {
             if (session.block) {
               limit.throwIfAborted();
               check();
-              await client.dig(session.block,'ignore');
+              await digConfirmed(session,limit);
               limit.throwIfAborted();
               session.block = null;
               log('Blok ditambang · '+block.name);
+              if (session.releasing) break;
             }
           }
           await sleep(120,null,{signal:limit});
@@ -242,7 +274,7 @@ function createMiningRun(client, controller, check, log, stops) {
       if (!session.block) throw Error('Left click once · blok target berubah.');
       limit.throwIfAborted();
       beforeAction();
-      await client.dig(session.block,'ignore');
+      await digConfirmed(session,limit);
       limit.throwIfAborted();
     } catch (error) {
       if (timeout.aborted && !signal.aborted) throw Error('Left click once · waktu menambang habis.');

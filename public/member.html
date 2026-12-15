@@ -19,6 +19,14 @@ h2, h3 { margin-top: 0 }
 .utility-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin: 1rem 0 }
 .utility-grid > * { min-height: 3rem; border: 1px solid #52677d; border-radius: .4rem }
 .utility-grid > span { border-style: dashed; opacity: .45 }
+#addForm { display: grid; gap: .9rem }
+#addForm label { margin: 0 }
+#addForm label > :is(input:not([type=checkbox]), select) { display: block; width: 100%; box-sizing: border-box; margin-top: .4rem }
+#addForm .account-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem }
+#addForm .account-hint { margin: 0; padding: .7rem .85rem; border-left: 2px solid #81c5ff; background: #20354a; border-radius: 0 .4rem .4rem 0; line-height: 1.5 }
+#addForm .primary { justify-self: start }
+#addForm .temporary-field { display: flex; align-items: center; gap: .55rem }
+.member-app #add form .temporary-field input { display: inline-block; width: auto; margin: 0 }
 #feedback { overflow-wrap: anywhere; white-space: pre-wrap }
 </style>
 <link rel="stylesheet" href="/assets/glass.css">
@@ -77,13 +85,18 @@ h2, h3 { margin-top: 0 }
       <!-- admin-only -->
       <label id="ownerField" hidden>Pemilik <input name="owner" placeholder="628123456789@c.us"></label>
       <!-- /admin-only -->
-      <label>Nama bot <input name="name" required pattern="[A-Za-z0-9_\-]{1,24}"></label>
-      <label>Tipe akun <select name="auth"><option value="offline">Offline</option><option value="microsoft">Microsoft</option></select></label>
-      <label id="offlineUsername">Username Minecraft Offline <input name="username" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" autocomplete="off" placeholder="Default: nama bot"></label>
-      <label for="minecraftServerPassword">Password /login server (opsional) <input id="minecraftServerPassword" name="password" type="password" autocomplete="new-password" maxlength="128"></label>
-      <small id="microsoftHelp" hidden>Setelah bot ditambahkan, pilih Sambungkan dan masukkan kode di situs Microsoft.</small>
-      <label><input name="temporary" type="checkbox"> LocalBot sementara</label>
-      <button class="primary">Tambah bot</button>
+      <label>Tipe akun <select name="auth" aria-describedby="microsoftHelp"><option value="offline">Minecraft Offline</option><option value="microsoft">Akun Microsoft</option></select></label>
+      <div class="account-fields" id="offlineFields">
+        <label>Username Minecraft <input name="username" required minlength="3" maxlength="16" pattern="[A-Za-z0-9_]+" autocomplete="off"></label>
+        <label>Label bot (opsional) <input name="name" maxlength="24" pattern="[A-Za-z0-9_\-]{1,24}" autocomplete="off" placeholder="Ikuti username"></label>
+      </div>
+      <p id="microsoftHelp" class="account-hint" hidden>Setelah menambahkan akun, pilih <strong>Sambungkan</strong> untuk mendapatkan kode perangkat. Nama profil Minecraft muncul setelah akun tersambung.</p>
+      <label id="serverPasswordField" for="minecraftServerPassword">Password /login server (opsional)
+        <input id="minecraftServerPassword" name="password" type="password" autocomplete="new-password" maxlength="128" aria-describedby="serverPasswordHelp">
+      </label>
+      <small id="serverPasswordHelp">Khusus password server Minecraft. Diisi jika server meminta perintah /login.</small>
+      <label class="temporary-field"><input name="temporary" type="checkbox"> Bot sementara</label>
+      <button class="primary" type="submit">Tambah bot</button>
     </form></details>
   </section>
   <section id="chatPanel" hidden>
@@ -173,6 +186,7 @@ h2, h3 { margin-top: 0 }
 <script src="/assets/minecraft-chat.js?v=3"></script>
 <script src="/assets/member-chat.js"></script>
 <script src="/assets/minimap.js"></script>
+<script src="/assets/member-modules.js"></script>
 <script src="/assets/member-macros.js"></script>
 <script>
 const byId = (id) => document.getElementById(id);
@@ -218,8 +232,8 @@ async function selectBot(name) {
   if (!memberView || (memberView === 'utility' && byId('utilityBot').value === name)) byId('details').hidden = false;
 }
 
-const connected = new Set(['lobby', 'survival', 'fishing', 'manual']);
-const stateLabels = { microsoft:'Menunggu login Microsoft', lobby:'Di lobi', survival:'Online', fishing:'Memancing', manual:'Kontrol manual', connecting:'Menghubungkan', reconnecting:'Menghubungkan ulang', stopped:'Berhenti', banned:'Diblokir server' };
+const connected = new Set(['lobby', 'survival', 'acid', 'fishing', 'manual']);
+const stateLabels = { microsoft:'Menunggu login Microsoft', lobby:'Di lobi', survival:'Online', acid:'Acid', fishing:'Memancing', manual:'Kontrol manual', connecting:'Menghubungkan', reconnecting:'Menghubungkan ulang', stopped:'Berhenti', banned:'Diblokir server' };
 function addMeter(parent, label, value, kind) {
   const row = append(parent, 'div', '');
   row.className = 'bot-meter ' + kind;
@@ -345,7 +359,7 @@ async function refresh() {
   const params = new URLSearchParams(location.search);
   const requested = params.get('view');
   const panel = requested === 'bots' || !requested;
-  const data = await api('/api/member/status' + (panel ? '?view=bots' : ''));
+  const data = await api('/api/member/status' + (panel ? '?view=bots' : requested==='macros' ? '?view=macros' : ''));
   const admin = data.menu === 'admin';
   const alt = data.menu === 'alt';
   memberView = admin ? null : views.has(requested) ? requested : requested === 'dashboard' || !alt ? 'home' : 'bots';
@@ -417,7 +431,7 @@ async function refresh() {
     catch (error) { feedback(error.message); }
     return;
   }
-  const signature = JSON.stringify(data.bots.map(({ name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode }) => [name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode]));
+  const signature = JSON.stringify(data.bots.map(({ name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode, modules }) => [name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode, modules]));
   if (signature === lastBots) return;
   lastBots = signature;
   const bots = byId('bots');
@@ -433,11 +447,11 @@ async function refresh() {
     if (hasPanel) { card.className = 'bot-inspector'; left.className = 'bot-inspector-main'; }
     const head = append(left, 'div', '');
     head.className = 'bot-heading';
-    append(head, 'h3', hasPanel ? bot.panel.skin || bot.name : bot.name);
+    append(head, 'h3', bot.auth === 'microsoft' ? bot.displayName : (bot.panel?.skin || bot.name));
     const status = append(head, 'span', stateLabels[bot.state] || bot.state);
     status.className = 'bot-state';
     status.dataset.online = String(connected.has(bot.state));
-    append(left, 'p', [bot.auth === 'offline' ? 'Offline' : bot.auth === 'microsoft' ? 'Microsoft' : 'Login lama dinonaktifkan', hasPanel && bot.name !== bot.panel.skin ? bot.name : !hasPanel ? bot.username : null, bot.owner].filter(Boolean).join(' · '));
+    append(left, 'p', [bot.auth === 'offline' ? 'Offline' : bot.auth === 'microsoft' ? 'Microsoft' : 'Login lama dinonaktifkan', bot.auth !== 'microsoft' ? (hasPanel && bot.name !== bot.panel.skin ? bot.name : !hasPanel ? bot.username : null) : null, bot.owner].filter(Boolean).join(' · '));
     const controls = hasPanel ? append(left, 'div', '') : left;
     if (hasPanel) {
       addMeter(left, 'Darah', bot.health, 'health');
@@ -448,6 +462,8 @@ async function refresh() {
       append(controls, 'p', bot.caught + ' tangkapan');
       if (bot.lastError) append(controls, 'p', bot.lastError);
       renderEquipment(card, bot.panel, bot.name);
+    } else if (bot.lastError) {
+      append(left, 'p', bot.lastError);
     } else if (!admin && bot.health != null) {
       append(left, 'p', 'HP ' + bot.health + ' · Lapar ' + (bot.food ?? '—'));
     }
@@ -466,15 +482,10 @@ async function refresh() {
       finally { remove.disabled = false; }
     };
     const active = connected.has(bot.state) || ['connecting','reconnecting','microsoft'].includes(bot.state);
-    if (bot.deviceCode) {
-      const link = append(actions, 'a', 'Login Microsoft');
-      link.href = bot.deviceCode.url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      append(actions, 'code', bot.deviceCode.code);
-    }
+    if (!admin && hasPanel && bot.modules) BotModules.render(left,bot);
+    else if (admin && bot.canLinkMicrosoft) BotModules.renderMicrosoft(left,bot);
     const choices = active ? [['stop', 'Jeda'], ['restart', 'Restart']] : bot.auth !== 'disabled' ? [['start', 'Sambungkan']] : [];
-    if (active) choices.push([bot.fishing ? 'fish-off' : 'fish-on', bot.fishing ? 'Jeda pancing' : 'Mulai pancing']);
+    if (active && (admin || !bot.modules)) choices.push([bot.fishing ? 'fish-off' : 'fish-on', bot.fishing ? 'Jeda pancing' : 'Mulai pancing']);
     for (const [action, label] of choices) {
       const button = append(actions, 'button', label);
       if (action === 'start') button.className = 'primary';
@@ -521,17 +532,23 @@ function submit(id, handle) {
 function updateBotAuth() {
   const form = byId('addForm');
   const microsoft = form.elements.auth.value === 'microsoft';
-  byId('offlineUsername').hidden = microsoft;
+  byId('offlineFields').hidden = microsoft;
+  byId('serverPasswordField').hidden = byId('serverPasswordHelp').hidden = microsoft;
+  form.elements.password.disabled = microsoft;
+  if (microsoft) form.elements.password.value = '';
   form.elements.username.disabled = microsoft;
+  form.elements.name.disabled = microsoft;
+  form.querySelector('button[type=submit]')?.replaceChildren(microsoft ? 'Tambah akun Microsoft' : 'Tambah bot');
   byId('microsoftHelp').hidden = !microsoft;
 }
 byId('addForm').elements.auth.onchange = updateBotAuth;
 if (location.hash === '#add') byId('add').querySelector('details').open = true;
 submit('addForm', async (form) => {
+  const microsoft = form.elements.auth.value === 'microsoft';
   const data = await api('/api/member/add', formData(form));
   form.reset();
   updateBotAuth();
-  feedback('Bot ' + data.name + ' ditambahkan. Pilih sambungkan pada kartu bot.');
+  feedback((microsoft ? 'Akun Microsoft ditambahkan.' : 'Bot ' + data.name + ' ditambahkan.') + ' Pilih Sambungkan pada kartunya.');
   await refresh();
 });
 submit('accountForm', async (form) => {

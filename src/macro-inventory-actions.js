@@ -4,7 +4,7 @@ const {setTimeout:sleep} = require('node:timers/promises');
 const {performance} = require('node:perf_hooks');
 const {isDeepStrictEqual} = require('node:util');
 const {Vec3} = require('vec3');
-const {itemName} = require('./macro-inventory-events');
+const {itemName,protectedItem,matchesItem} = require('./macro-items');
 const {sinceDig} = require('./macro-gui');
 
 const inventoryActions = new Set(['Swap hands','Drop','Drop all','Use inventory']);
@@ -59,7 +59,7 @@ async function swapHands(config,client,inventory,signal,check,beforeAction) {
   }
   const main = snapshot(inventory.slots[hand]);
   const off = snapshot(inventory.slots[offhand]);
-  if (config.item?.trim() && (!main || main.name !== itemName(config.item))) {
+  if ((config.item?.trim() || config.customName?.trim() || String(config.modelData ?? '')) && !matchesItem(main,config)) {
     throw Error('Swap hands · item di tangan utama tidak cocok.');
   }
   if (isDeepStrictEqual(main,off)) return;
@@ -83,19 +83,25 @@ function dropPlan(type,config,inventory) {
   const name = all ? null : itemName(config.item);
   const plan = [];
   let total=0;
+  let skipped=0;
   for (let slot=inventory.inventoryStart;slot<inventory.inventoryEnd && total<wanted;slot++) {
     const item=inventory.slots[slot];
     if (!item || (name && item.name!==name) || !Number.isInteger(item.count) || item.count<=0) continue;
+    if (protectedItem(item)) {
+      skipped+=item.count;
+      continue;
+    }
     const count=Math.min(item.count,wanted-total);
     total+=count;
     plan.push({slot,count,original:snapshot(item)});
   }
   if (total<wanted && type==='Drop') throw Error('Drop · jumlah item tidak mencukupi.');
-  return plan;
+  return {plan,skipped};
 }
 
 async function drop(type,config,client,inventory,signal,check,beforeAction,log) {
-  const plan=dropPlan(type,config,inventory);
+  const {plan,skipped}=dropPlan(type,config,inventory);
+  if (skipped) log('Item dengan metadata dilindungi · '+skipped+' dilewati.');
   let sent=0;
   try {
     for (const {slot,count,original} of plan) {
@@ -137,7 +143,7 @@ async function useInventory(config,client,inventory,signal,check,beforeAction,lo
     throw Error('Use inventory · slot harus berada di tas atau hotbar.');
   }
   const original=snapshot(inventory.slots[slot]);
-  if (!original || original.name!==itemName(config.item)) throw Error('Use inventory · item slot sumber tidak cocok.');
+  if (!matchesItem(original,config,true)) throw Error('Use inventory · item slot sumber tidak cocok.');
   if (click!=='Shift click' && inventory.slots[destination]) throw Error('Use inventory · slot tujuan harus kosong.');
   async function clickChecked(index,button,mode,verify) {
     const delay=index>=client.QUICK_BAR_START ? 550-sinceDig(client) : 0;

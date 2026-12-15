@@ -2,6 +2,7 @@
 
 const { setTimeout: sleep } = require('node:timers/promises');
 const { performance } = require('node:perf_hooks');
+const {matchesItem} = require('./macro-items');
 const { formatMinecraftChat } = require('./minecraft-chat');
 
 const identifier = value => String(value ?? '').trim().toLowerCase().replace(/^minecraft:/,'');
@@ -125,7 +126,7 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
     check();
     if (delay > 0 && sinceDig(client) < 500) throw Error('Use GUI · bot masih menggali.');
     if (client.currentWindow !== window || !matchesWindow(window,config)) throw Error('Use GUI · window berganti sebelum klik.');
-    if (identifier(window.slots[config.slot]?.name) !== identifier(config.item)) throw Error('Use GUI · item pada slot '+config.slot+' tidak cocok.');
+    if (!matchesItem(window.slots[config.slot],config)) throw Error('Use GUI · item pada slot '+config.slot+' tidak cocok.');
     if (window.selectedItem) throw Error('Use GUI · kursor inventory masih berisi item.');
     owned = window;
     let ack = false;
@@ -168,7 +169,11 @@ function createGuiRun(client, signal, check, log, triggerWindow) {
     if (!closed) throw Error('Close GUI · timeout.');
     log('Window ditutup · '+titleOf(owned));
   }
-  return {waitFor,use,close,dispose() {
+  function current() {
+    if (owned && owned!==client.currentWindow) throw Error('GUI price · menu berganti atau ditutup.');
+    return client.currentWindow;
+  }
+  return {waitFor,use,close,current,dispose() {
     client.removeListener('windowOpen',onOpen);
     client.removeListener('windowClose',onClose);
   }};

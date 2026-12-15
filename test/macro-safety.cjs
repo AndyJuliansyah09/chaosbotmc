@@ -46,6 +46,49 @@ function fixture(t,file=':memory:') {
   return {save,action,run,stop,runs,sent,client,session,inventory,bot,event,runner};
 }
 
+test('critical hunger releases an uninterrupted action and logs missing food',async t=>{
+  const {client,run,runs,save,session,sent}=fixture(t);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  client.food=4;
+  session.macroAutoEat={owner:'member',enabled:true,food:14};
+  save('long',[wait,chat('/unexpected')]);
+  run('long');
+  await sleep(50);
+  t.mock.timers.tick(16000);
+  await sleep(50);
+  assert.equal(runs()[0].state,'Stopped');
+  assert.match(runs()[0].log.at(-1),/lapar kritis/);
+  assert.match(session.macroAutoEat.status,/habis/);
+  assert.deepEqual(sent,[]);
+});
+
+test('a full bag during cooldown is handled once the cooldown expires',async t=>{
+  const {save,inventory,sent}=fixture(t);
+  save('full-retry',[chat('full')],{auto:true,trigger:node('bag','Inventory full',{cooldown:.25})});
+  inventory.slots.fill({name:'stone',count:64});
+  await sleep(55);
+  inventory.slots.fill(null);
+  await sleep(55);
+  inventory.slots.fill({name:'stone',count:64});
+  await sleep(60);
+  assert.deepEqual(sent,['full']);
+  await sleep(240);
+  assert.deepEqual(sent,['full','full']);
+});
+
+test('a closed trigger menu cancels the first action after a delay',async t=>{
+  const {client,save,sent,runs}=fixture(t);
+  save('menu-wait',[node('pause','Wait',{seconds:1}),chat('/sell')],{
+    auto:true,trigger:node('open','Window opens',{title:'Shop'}),
+  });
+  client.currentWindow={title:'Shop'};
+  client.emit('windowOpen',client.currentWindow);
+  client.currentWindow={title:'Shop'};
+  await sleep(1100);
+  assert.deepEqual(sent,[]);
+  assert.equal(runs()[0].state,'Stopped');
+});
+
 test('saving a revision cancels previous running and pending instructions',async t=>{
   const {save,run,runs,sent}=fixture(t);
   const first=save('edit',[wait,chat('/old')]);

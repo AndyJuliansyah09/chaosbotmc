@@ -2,7 +2,7 @@
 // Auto-fish ala mod: gigitan -> reel -> lempar ulang. Cast/reel = packet use_item (bot.activateItem).
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const {selectFood} = require('./macro-eat');
+const {selectFood,eat} = require('./macro-eat');
 
 function startFishing(bot, o) {
   const cfg = o.cfg;
@@ -12,6 +12,12 @@ function startFishing(bot, o) {
   let finishWait = null;
   let lastNoRod = 0;
   let active = null;
+  let cancelDelay;
+  const rest = ms => new Promise(resolve => {
+    const timer=setTimeout(done,ms);
+    function done() { clearTimeout(timer); cancelDelay=null; resolve(); }
+    cancelDelay=done;
+  });
 
   // Data durability tidak valid/tak ada -> anggap aman (Infinity)
   const rodLeft = (i) => {
@@ -51,9 +57,9 @@ function startFishing(bot, o) {
     if (!food) return;
     log(`Makan ${food.name} (food=${bot.food})`);
     try {
-      await bot.equip(food, 'hand');
-      if (!o.enabled()) return;
-      await Promise.race([bot.consume(), sleep(5000)]);
+      const eligible = () => o.enabled() && o.autoEatAllowed?.()!==false &&
+        !bot.currentWindow && !bot.inventory.selectedItem && bot.food<=cfg.eatBelow;
+      await eat(bot,food,AbortSignal.timeout(6500),eligible);
     } catch (e) {
       log('gagal makan:', e.message);
     }
@@ -63,8 +69,11 @@ function startFishing(bot, o) {
   const splash = (n) => !!n && n.includes('fishing_bobber.splash');
   const bite = () => { if (bobber && finishWait && Date.now() - castAt > 2000) finishWait('bite'); };
 
-  bot.on('entitySpawn', (e) => {
-    if (isBobber(e) && bot.entity && e.position.distanceTo(bot.entity.position) < 3) bobber = e;
+  // Mineflayer emits entitySpawn before our packet listener, without the owner ID.
+  bot._client.on('spawn_entity', packet => {
+    if (!bot.entity || packet.objectData !== bot.entity.id || !castAt) return;
+    const entity=bot.entities[packet.entityId];
+    if (isBobber(entity)) bobber=entity;
   });
   bot.on('entityGone', (e) => {
     if (bobber && e.id === bobber.id) { bobber = null; if (finishWait) finishWait('lost'); }
@@ -76,14 +85,16 @@ function startFishing(bot, o) {
     const s = bot.registry.sounds && bot.registry.sounds[id];
     if (bobber && s && splash(s.name) && pos && pos.distanceTo(bobber.position) < 2.5) bite();
   });
-  bot.on('entityVelocity', (e) => {
-    if (bobber && e.id === bobber.id && e.velocity && e.velocity.y < -0.15) bite();
+  bot._client.on('entity_velocity', ({entityId}) => {
+    if (bobber && entityId===bobber.id && bobber.velocity?.y < -0.15) bite();
   });
 
   async function fishOnce() {
-    bobber = null;
-    bot.activateItem(); // lempar
-    castAt = Date.now();
+    // A pause can leave an existing cast in the water. Continue waiting on it.
+    if (!bobber) {
+      castAt = Date.now();
+      bot.activateItem(); // lempar
+    }
     const t0 = Date.now();
     while (!bobber && o.enabled() && Date.now() - t0 < 3000) await sleep(50);
     if (!o.enabled()) return;
@@ -95,8 +106,10 @@ function startFishing(bot, o) {
     });
     if (result === 'lost' || result === 'paused' || !o.enabled()) return;
     await sleep(cfg.reelDelay);
-    if (!o.enabled()) return;
+    if (!o.enabled() || !bobber || bot.heldItem?.name!=='fishing_rod') return;
     bot.activateItem(); // tarik
+    bobber=null;
+    castAt=0;
     if (result === 'bite') o.onCaught();
 
   }
@@ -122,12 +135,12 @@ function startFishing(bot, o) {
         log('loop fishing error:', e.message);
         delay = 3000;
       } finally { active = null; }
-      await sleep(delay);
+      if (o.alive()) await rest(delay);
     }
   })().catch((e) => log('fishing berhenti:', e.message));
 
-  const wake = () => { if (finishWait) finishWait('paused'); };
-  return { wake, idle: () => active?.catch(() => {}) };
+  const wake = () => { cancelDelay?.(); if (finishWait) finishWait('paused'); };
+  return { wake, busy: () => !!active, idle: () => active?.catch(() => {}) };
 }
 
 module.exports = { startFishing };

@@ -1,7 +1,7 @@
 'use strict';
 
 const {performance} = require('node:perf_hooks');
-const {itemName} = require('./macro-inventory-events');
+const {itemName} = require('./macro-items');
 const air = new Set(['air','cave_air','void_air']);
 const serverBlockPackets = ['block_change','multi_block_change','explosion'];
 
@@ -41,7 +41,7 @@ function observeBlockBreaks(client,dispatch) {
     const prediction = predictions.get(key);
     predictions.delete(key);
     const name = prior ? prior.name : oldAir ? (prediction?.expires>=performance.now() ? prediction.name : null) : oldBlock.name;
-    batch.set(key,{name,position:oldBlock.position,newAir});
+    batch.set(key,{name,position:oldBlock.position,newAir,current:newBlock.name});
   }
   function flush() {
     const changes = batch;
@@ -50,6 +50,7 @@ function observeBlockBreaks(client,dispatch) {
     if (!changes || !position) return;
     const blocks = [];
     for (const change of changes.values()) {
+      client.emit('macroServerBlock',change.position,change.current);
       if (change.name && change.newAir) {
         blocks.push({name:change.name,distance:position.distanceTo(change.position.offset(.5,.5,.5))});
       }

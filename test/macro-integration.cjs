@@ -67,6 +67,8 @@ async function start() {
   const save=await owner({id:macro.id,action:'save',macro});
   assert.equal(save.status,200,JSON.stringify(save));
   assert.equal((await other()).macros.length,0);
+  assert.equal((await other({action:'items',bot:'fixture'})).status,400);
+  assert.equal((await owner({action:'items',bot:'fixture'})).status,200);
   assert.equal((await other({action:'test',id:macro.id,bot:'fixture'})).status,400);
   assert.equal((await other({action:'save',id:macro.id,macro})).status,400);
   assert.deepEqual((await owner({action:'dry',id:macro.id,macro})).trace,['Wait','Chat']);

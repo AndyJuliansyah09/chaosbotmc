@@ -38,7 +38,8 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     readChatDay: () => [],
   };
   function localBot(name,username) {
-    return new BotInstance({name,owner:owner.id,mode:'eco',auth:'offline',username},{
+    return new BotInstance({name,owner:owner.id,mode:'eco',auth:'offline',username,
+      lobby:{enabled:true,hotbar:4,slot:11}},{
       server:{host,version},limits:{maxViewDistance:3},hub,store,
     });
   }
@@ -49,10 +50,12 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   const commands = [];
   const actionPackets = {look:[],sneak:[],sprint:[],position:[]};
   const signs = {clicks:[],writes:[],uses:[],releases:[]};
-  const inventoryPackets = {drops:[],swaps:[],moves:[],meals:[]};
+  const inventoryPackets = {drops:[],swaps:[],moves:[],meals:[],hits:[]};
   const signTargets = new Map();
   const shop = {clicks:[], closes:[], sales:[], trace:[]};
   const mining = {packets:[], swings:[], selected:[], broken:0};
+  const placements = [];
+  const offsets = [[0,-1,0],[0,1,0],[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]];
   const minePosition = new Vec3(0,64,2);
   const stoneState = game.blocksByName.stone.defaultState;
   const maxDurability = game.itemsByName.iron_pickaxe.maxDurability;
@@ -89,6 +92,9 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     const items = playerSlots(state);
     if (state.menu) {
       const button = {present:true,itemId:game.itemsByName[state.menu.variant === 'wrong-item' ? 'dirt' : 'emerald'].id,itemCount:1,nbtData:undefined};
+      if (state.menu.variant==='price') {
+        button.nbtData=nbt.comp({display:nbt.comp({Lore:nbt.list(nbt.string([JSON.stringify({text:'Harga: Rp 1.250,50'})]))})});
+      }
       const menuSlots = Array.from({length:27},(_,slot)=>slot===22 ? button : empty);
       connection.write('window_items',{windowId:state.menu.id,stateId:++stateId,items:[...menuSlots,...items.slice(9,45)],carriedItem:empty});
     } else connection.write('window_items',{windowId:0,stateId:++stateId,items,carriedItem:state.cursor ?? empty});
@@ -178,6 +184,10 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
       connection.write('acknowledge_player_digging',{sequenceId:sequence});
       if (status !== 2 || location.x !== minePosition.x || location.y !== minePosition.y ||
           location.z !== minePosition.z || !miningBlock || state.selected !== 1 || state.durability <= 0) return;
+      if (state.rejectDig) {
+        connection.write('block_change',{location:minePosition,type:miningBlock});
+        return;
+      }
       const original = miningBlock;
       mining.broken++;
       block(connection,0);
@@ -189,11 +199,24 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     connection.on('block_place',({location,hand,direction})=>{
       const {x,y,z} = location;
       signs.clicks.push({x,y,z,hand,direction});
+      const slot = 36+state.selected;
+      const stack = state.customInventory?.[slot];
+      if (stack?.present && game.items[stack.itemId].name==='dirt' && offsets[direction]) {
+        const destination = new Vec3(x,y,z).offset(...offsets[direction]);
+        placements.push({actor,destination});
+        if (state.rejectPlace) return;
+        connection.write('block_change',{location:destination,type:game.blocksByName.dirt.defaultState});
+        if (state.noStockUpdate) return;
+        state.customInventory[slot] = stack.itemCount===1 ? empty : {...stack,itemCount:stack.itemCount-1};
+        sendInventory(connection);
+        return;
+      }
       const target = signTargets.get([x,y,z].join(','));
       if (target && !connection.ended) setTimeout(()=>{
         if (!connection.ended) connection.write('open_sign_entity',{location,isFrontText:target==='Front'});
       },120);
     });
+    connection.on('use_entity',packet=>{if(packet.mouse===1) inventoryPackets.hits.push(packet.target);});
     connection.on('use_item',({hand})=>{
       signs.uses.push(hand);
       const slot=36+state.selected;
@@ -221,6 +244,16 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     } else connection.write('update_health',{health:20,food:20,foodSaturation:5});
     inventory(false,connection);
     connection.on('window_click', packet => {
+      if (packet.windowId===0 && packet.mode===2 && state.customInventory) {
+        const {slot,mode,mouseButton}=packet;
+        const slots=state.customInventory;
+        inventoryPackets.moves.push({slot,mode,mouseButton});
+        if (slot>=9 && slot<36 && mouseButton>=0 && mouseButton<9 && !state.cursor?.present) {
+          [slots[slot],slots[36+mouseButton]]=[slots[36+mouseButton],slots[slot]];
+        }
+        sendInventory(connection);
+        return;
+      }
       if (packet.windowId===0 && [0,1].includes(packet.mode) && state.customInventory) {
         const {slot,mode,mouseButton}=packet;
         const slots=state.customInventory;
@@ -308,13 +341,15 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     target.server.port = instance.server.port;
     const bot = mineflayer.createBot({host,port:target.server.port,version,username:target.cfg.username,auth:'offline',physicsEnabled,respawn:true});
     if (target === instance) minecraft = bot;
-    const session = {bot,booted:false,startedAt:Date.now(),redactPassword:String};
+    const session = new (require('../src/session').Session)(target);
+    session.bot=bot;
+    session.automation.emergency=0;
     target.session = session;
     bot.on('messagestr', text => target.chat(text));
-    bot.on('end', () => { session.dead = true; target.state = 'stopped'; });
+    bot.on('end', () => { session.dead = true; session.fisher?.wake(); target.state = 'stopped'; });
     await once(bot,'spawn');
     session.booted = true;
-    target.state = 'survival';
+    target.setState('survival');
   }
   await connect();
   if (partner) await connect(partner);
@@ -333,12 +368,15 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   events.openSign = ({x,y,z,side})=>client.write('open_sign_entity',{
     location:new Vec3(x,y,z),isFrontText:side==='Front',
   });
-  const fixtureItem = ([name,count]) => ({present:true,itemId:game.itemsByName[name].id,itemCount:count,nbtData:undefined});
+  const fixtureItem = ([name,count,nbtData]) => ({present:true,itemId:game.itemsByName[name].id,itemCount:count,nbtData});
   events.stock = slots => {
     const state=miners.get(client);
     state.customInventory=Array.from({length:46},(_,slot)=>slots[slot]?fixtureItem(slots[slot]):empty);
     sendInventory(client);
   };
+  events.rejectDig = value=>{miners.get(client).rejectDig=value;};
+  events.rejectPlace = value=>{miners.get(client).rejectPlace=value;};
+  events.noStockUpdate = value=>{miners.get(client).noStockUpdate=value;};
   events.ignoreSwap = value=>{miners.get(client).ignoreSwap=value;};
   events.feeding = (food,enabled=true)=>{
     miners.get(client).feeding=enabled;
@@ -393,10 +431,12 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   events.death = () => health(0);
   events.player = join;
   let nearbyEntityId = 301;
-  events.spawnEntity = (type,x,z) => {
+  events.bobber = own=>events.spawnEntity('fishing_bobber',1,.5,own?client.id:client.id+10);
+  events.bite = entityId=>client.write('entity_velocity',{entityId,velocity:{x:0,y:-2500,z:0}});
+  events.spawnEntity = (type,x,z,objectData=0) => {
     const id = nearbyEntityId++;
     client.write('spawn_entity',{entityId:id,objectUUID:randomUUID(),type:game.entitiesByName[type].id,
-      x,y:64,z,yaw:0,pitch:0,headPitch:0,objectData:0,velocity:{x:0,y:0,z:0}});
+      x,y:64,z,yaw:0,pitch:0,headPitch:0,objectData,velocity:{x:0,y:0,z:0}});
     return id;
   };
   events.moveEntity = (id,x,z) => client.write('entity_teleport',{entityId:id,x,y:64,z,yaw:0,pitch:0,onGround:true});
@@ -423,10 +463,13 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
     await connect();
   };
 
+  const {lobbyMacro,automation} = require('../src/members').createMembers({
+    cfg:{members:{enabled:false,accounts:[owner]}},manager,saveConfig(){},
+  });
   const dashboard = startWeb({macroFile:file,
     cfg:{dashboard:{host,port:0,password:randomBytes(24).toString('hex')}},
     manager,hub,store,
-    members:{settings:{enabled:true,publicUrl:'http://'+httpAuthority+':'+port,accounts:[owner],maxBots:localBots.length,maxPerMember:localBots.length},
+    members:{lobbyMacro,automation,settings:{enabled:true,publicUrl:'http://'+httpAuthority+':'+port,accounts:[owner],maxBots:localBots.length,maxPerMember:localBots.length},
       account:id=>id===owner.id?owner:undefined,
       owns:(actor,bot)=>actor.id===owner.id && localBots.includes(bot),
       setOnlinePlayers(){},redeem:async value=>value===token?owner:undefined,
@@ -582,7 +625,7 @@ async function startLab({twoBots = process.env.MACRO_LAB_TWO_BOTS === '1',physic
   });
   await new Promise((resolve,reject)=>gateway.once('error',reject).listen(port,httpHost,resolve));
   const url = 'http://'+httpAuthority+':'+gateway.address().port+'/';
-  return {url,api,events,commands,shop,mining,actionPackets,signs,inventoryPackets,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
+  return {url,api,events,commands,shop,mining,placements,actionPackets,signs,inventoryPackets,instance,partner,close() { gateway.close(); dashboard.close(); for (const bot of localBots) bot.session?.bot.quit(); fixture.close(); }};
 }
 
 if (require.main === module) {

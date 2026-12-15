@@ -1,6 +1,7 @@
 'use strict';
 // Dashboard admin privat dan listener member terpisah.
 const http = require('http');
+const {settings,pauseReason} = require('./automation');
 const {createMacros} = require('./macros');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -23,7 +24,8 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
   const sessionDb = backendToken && new (require('node:sqlite').DatabaseSync)(
     process.env.BOTMC_SESSION_DB || path.join(__dirname, '..', 'data', 'web-sessions.sqlite'), { readOnly: true });
   const findSession = sessionDb && sessionDb.prepare('SELECT actor, expires FROM sessions WHERE id=? AND expires > unixepoch()');
-  const sessionId = token => crypto.createHmac('sha256', backendToken).update(token).digest('hex').slice(0, 48);
+  const sessionKey=backendToken || crypto.randomBytes(32);
+  const sessionId = token => crypto.createHmac('sha256', sessionKey).update(token).digest('hex').slice(0, 48);
   async function persistSession(method, id, actor) {
     const result = await fetch('http://127.0.0.1:3017/sessions', {
       method, headers: { 'x-botmc-token': backendToken, 'content-type': 'application/json' },
@@ -46,6 +48,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     .replace('src="/assets/home.js"', 'src="/assets/home.js?v=' + homeVersion + '"')
     .replace('src="/assets/minimap.js"', 'src="/assets/minimap.js?v=' + minimapVersion + '"')
     .replace('src="/assets/member-chat.js"', 'src="/assets/member-chat.js?v=' + chatVersion + '"')
+    .replace('src="/assets/member-modules.js"', 'src="/assets/member-modules.js?v='+assetVersion('member-modules.js')+'"')
     .replace('src="/assets/member-macros.js"', 'src="/assets/member-macros.js?v=' + macroScriptVersion + '"')
     .replace('href="/assets/member-macros.css"', 'href="/assets/member-macros.css?v=' + macroStyleVersion + '"');
   const MEMBER_ADMIN = page('member.html');
@@ -57,6 +60,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     ['glass.css', 'text/css; charset=utf-8'],
     ['minecraft-chat.js', 'text/javascript; charset=utf-8'],
     ['member-chat.js', 'text/javascript; charset=utf-8'],
+    ['macro-icons.svg','image/svg+xml'], ['member-modules.js','text/javascript; charset=utf-8'],
     ['member-macros.js', 'text/javascript; charset=utf-8'],
     ['member-macros.css', 'text/css; charset=utf-8'],
     ['home.js','text/javascript; charset=utf-8'], ['member-login.js', 'text/javascript; charset=utf-8'], ['gokil-icon.png','image/png'],
@@ -169,7 +173,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     });
   }
 
-  const macros = members.settings.enabled ? createMacros({manager,members,file:macroFile}) : null;
+  const macros = members.settings.enabled ? createMacros({manager,members,hub,file:macroFile}) : null;
   const publicPages = new Set(['/', '/member', '/member-login', '/bot-login', '/hd', '/viewer']);
   const publicEndpoints = new Set([
     'POST /hooks/waha', 'POST /api/member-login', 'POST /api/logout',
@@ -267,6 +271,12 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
     if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
       const name = url.pathname.slice('/assets/'.length);
       const itemAsset = /^bot-item\/(textures\/\d+(?:\.\d+){1,2}\/(?:items|blocks)\/[\w-]+\.png)$/.exec(name);
+      const texture=/^macro-item\/([a-z0-9_]{1,64})$/.exec(name);
+      if (texture && members.settings.enabled) {
+        const icon=itemIcon('1.20.1',texture[1]);
+        if (!icon) return json(res,404,{});
+        return viewer.serveAsset(req,res,icon,headers);
+      }
       if (itemAsset && members.settings.enabled) return viewer.serveAsset(req, res, itemAsset[1], headers);
       if (!assets.has(name)) return json(res, 404, {});
       const file = fs.readFileSync(publicPath(name));
@@ -379,6 +389,10 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
           const data = req.method === 'POST' ? await readBody(req,131072) : null;
           if (!sessionFor(cookieOf(req))) return json(res,401,{error:'Sesi kedaluwarsa.'});
 
+          if (data?.action==='automation') return json(res,200,members.automation(actor,data));
+          if (data?.action === 'lobby' || data?.action === 'saveLobby') {
+            return json(res,200,members.lobbyMacro(actor,data));
+          }
           return json(res,200,req.method === 'POST' ? macros.mutate(actor.id,data) : macros.list(actor.id));
         } catch (error) {
           return json(res,400,{error:error.message});
@@ -403,7 +417,7 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
             let panel;
             if (!actor.admin && url.searchParams.get('view') === 'bots') {
               const live = bot.session?.bot;
-              const skin = live?.username || (bot.cfg.auth === 'offline' ? username : '');
+              const skin = username;
               panel = {
                 skin: /^[A-Za-z0-9_]{1,16}$/.test(skin) ? skin : null,
                 skinTexture: profileSkin(live?.players?.[skin]),
@@ -417,8 +431,21 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
                 mapReady: Boolean(live?.entity?.position),
               };
             }
-            const deviceCode = bot.session?.deviceCode;
-            return { ...status, panel, auth: bot.cfg.auth, owner: actor.admin ? bot.cfg.owner : undefined,
+            const s=bot.session;
+            const own=!actor.admin && actor.id===bot.cfg.owner;
+            const canLinkMicrosoft = bot.cfg.auth === 'microsoft' && (own || (actor.admin && !bot.cfg.owner));
+            const deviceCode = canLinkMicrosoft && (actor.admin || url.searchParams.get('view') === 'bots') &&
+              s?.deviceOwner === sessionId(cookieOf(req)) ? s.deviceCode : null;
+            const policy=settings(bot.cfg);
+            const modules=own ? {
+              revision:policy.revision ?? 0, paused:policy.paused, reason:s ? pauseReason(s) : '',
+              emergency:!!s?.emergencyStop, fishing:s?.fishingEnabled ?? !!bot.cfg.fishing,
+              hit:s ? !!s.hit : policy.hit, eat:s?.macroAutoEat?.enabled ?? policy.eat ?? false,
+              control:s?.manual ? 'Manual' : s?.macroEating ? 'Auto Eat' : s?.macroControl ? 'Macro' :
+                s?.fishingEnabled ? 'Auto Fishing' : s?.hit ? 'Auto Hit' : 'Siaga',
+            } : undefined;
+            const head=own && url.searchParams.get('view')==='macros' ? profileSkin(s?.bot?.players?.[username]) : undefined;
+            return { ...status, panel, head, modules, canLinkMicrosoft, auth: bot.cfg.auth, owner: actor.admin ? bot.cfg.owner : undefined,
               username: bot.cfg.auth !== 'disabled' ? username : undefined,
               deviceCode: deviceCode?.expires > Date.now() ? deviceCode : undefined };
 
@@ -471,6 +498,22 @@ function startWeb({ cfg, manager, hub, store, notify, hist, members, macroFile }
           return json(res, result.ok ? 200 : 400, result);
         }
         if (route === 'POST /api/member/control') {
+          const instance=manager.get(b.name);
+          if (instance?.cfg.auth==='microsoft' && members.owns(actor,instance) && (!actor.admin || !instance.cfg.owner)) {
+            if (b.action==='unlink') {
+              instance.stop();
+              require('./account-cache').clearAccount(instance.cfg);
+              instance.saveMicrosoftProfile(undefined);
+              return json(res,200,{state:'stopped'});
+            }
+            if (b.action==='restart' || (b.action==='start' && !instance.wantRun)) {
+              if (b.action==='restart') instance.stop();
+              instance.attempts=0;
+              instance.deviceOwner=sessionId(cookieOf(req));
+              instance.start(0);
+              return json(res,200,{state:instance.state});
+            }
+          }
           const { state } = members.control(actor, b.name, b.action);
           return json(res, 200, { state });
         }

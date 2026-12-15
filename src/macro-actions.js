@@ -5,12 +5,13 @@ const {setTimeout:sleep} = require('node:timers/promises');
 const {Vec3} = require('vec3');
 const {closestEntity} = require('./macro-nearby');
 const {dimension} = require('./macro-world-events');
+const {placeBlock,validatePlace} = require('./macro-place');
 
 const inputActions = new Map([
   ['Sneak once','sneak'],['Hold sneak','sneak'],['Release sneak','sneak'],
   ['Jump once','jump'],['Hold jump','jump'],['Release jump','jump'],
 ]);
-const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Walk to','Right click once',
+const playerActions = new Set(['Look','Look at entity','Look at block','Look at variable','Move','Walk to','Place block','Right click once',
   'Hold right click','Release right click',...inputActions.keys()]);
 const directionKeys = new Map([['Forward','forward'],['Back','back'],['Left','left'],['Right','right']]);
 const radians = Math.PI/180;
@@ -34,6 +35,8 @@ function clickPosition(target) {
 
 function validatePlayerAction(type,config) {
   switch (type) {
+    case 'Place block':
+      return validatePlace(config);
     case 'Look':
       if (within(config.yaw,-360,360) && within(config.pitch,-90,90)) return;
       throw Error('Look · isi yaw −360 hingga 360 dan pitch −90 hingga 90 derajat.');
@@ -164,6 +167,10 @@ function createControlRun(client,controller) {
     if (held.size) controller.abort('Menu terbuka saat input ditahan.');
   }
   signal.addEventListener('abort',onAbort,{once:true});
+  function corrected() {
+    if (['forward','back','left','right'].some(key=>held.has(key))) controller.abort('Posisi bot dikoreksi server saat bergerak.');
+  }
+  client.on('macroTeleport',corrected);
   client.on('windowOpen',windowOpened);
   function assertFree(key,type) {
     const busy = key === 'useItem' ? client.usingHeldItem : client.getControlState(key);
@@ -189,6 +196,7 @@ function createControlRun(client,controller) {
   }
   return {assertFree,start,release,releaseAll,isHeld:()=>held.size>0,isUsingItem:()=>held.has('useItem'),dispose() {
     signal.removeEventListener('abort',onAbort);
+    client.removeListener('macroTeleport',corrected);
     client.removeListener('windowOpen',windowOpened);
     releaseAll();
   }};
@@ -242,10 +250,35 @@ async function move(config,client,controls,signal,beforeAction,check) {
   }
   const keys = [directionKeys.get(config.direction)];
   if (config.mode === 'Sprint') keys.push('sprint');
+  const yaw=client.entity.yaw+({Forward:0,Back:Math.PI,Left:Math.PI/2,Right:-Math.PI/2})[config.direction];
+  const dx=-Math.sin(yaw), dz=-Math.cos(yaw);
+  let last=client.entity.position.clone();
+  let progress=performance.now();
+  function checkPath() {
+    check();
+    const pos=client.entity.position;
+    if (!client.physicsEnabled || client.entity.isInWater || client.entity.isInLava) throw Error('Move · jalur tidak aman.');
+    const ahead=pos.offset(dx*.85,0,dz*.85);
+    if (client.entity.onGround && client.blockAt(ahead.offset(0,-.25,0))?.boundingBox!=='block') {
+      throw Error('Move · tepi jalur atau chunk belum dimuat.');
+    }
+    const distance=(pos.x-last.x)*dx+(pos.z-last.z)*dz;
+    if (distance>.05) {
+      last=pos.clone();
+      progress=performance.now();
+    } else if (performance.now()-progress>=750) {
+      throw Error('Move · bot terhalang atau tidak bergerak.');
+    }
+  }
+  checkPath();
   beforeAction();
   try {
     for (const key of keys) controls.start(key,'Move');
-    await sleep(config.seconds*1000,null,{signal});
+    const end=performance.now()+config.seconds*1000;
+    while (performance.now()<end) {
+      await sleep(Math.max(1,Math.min(50,end-performance.now())),null,{signal});
+      checkPath();
+    }
   } finally {
     for (const key of keys.reverse()) controls.release(key);
   }
@@ -381,6 +414,10 @@ async function runPlayerAction(type,config,client,vars,controls,signal,beforeAct
   }
   if (client.currentWindow) throw Error(type+' · tutup menu sebelum memakai kontrol bot.');
   if (client.targetDigBlock) throw Error(type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
+  if (type === 'Place block') {
+    controls.assertFree('useItem',type);
+    return placeBlock(client,config,signal,beforeAction,check);
+  }
   if (type === 'Right click once') {
     controls.assertFree('useItem',type);
     return rightClickOnce(config,client,controls,signal,beforeAction,check);

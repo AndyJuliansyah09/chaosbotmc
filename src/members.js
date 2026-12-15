@@ -24,6 +24,9 @@ function whatsappSender(payload) {
 const TTL = 10 * 60 * 1000;
 const digest = (value) => crypto.createHash('sha256').update(value).digest('hex');
 
+const {settings:automationSettings,validateSettings,pauseReason,moduleAction} = require('./automation');
+const {lobbySteps, validateSteps} = require('./lobby-macro');
+
 function createMembers({ cfg, manager, notify, saveConfig }) {
   const settings = cfg.members;
   const links = new Map();
@@ -169,10 +172,12 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     if (owner && !account(owner)) throw new Error('Member tidak aktif.');
     if (manager.list.length >= settings.maxBots) throw new Error('Batas total bot tercapai.');
     if (owner && list({ id: owner }).length >= settings.maxPerMember) throw new Error('Kuota bot member tercapai.');
-    const name = String(body.name || '');
     const auth = body.auth || 'offline';
+    const name = String(body.name || (auth === 'microsoft'
+      ? 'ms-' + crypto.randomBytes(8).toString('hex')
+      : body.username || '')).trim();
     const username = auth === 'offline' ? String(body.username || name).trim() : name;
-    const password = body.password ?? '';
+    const password = auth === 'microsoft' ? '' : body.password ?? '';
     if (!['offline', 'microsoft'].includes(auth) || typeof password !== 'string' ||
         !/^[A-Za-z0-9_-]{1,24}$/.test(name) || Object.hasOwn(Object.prototype, name) ||
         (auth === 'offline' && !/^[A-Za-z0-9_]{3,16}$/.test(username)) || password.length > 128 || /\s/.test(password)) {
@@ -186,8 +191,103 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
       passwordEnc: password ? seal(password, name) : '', viewDistance: 3, temporary: body.temporary === true || body.temporary === 'on' });
   }
 
+  function automation(actor,body) {
+    const bot=manager.get(body.bot);
+    if (!owns(actor,bot) || actor.admin) throw Error('Bot tidak tersedia.');
+    const cfg=bot.cfg;
+    const session=bot.session;
+    const policy=automationSettings(cfg);
+    const revision=cfg.automation?.revision ?? 0;
+    const command=body.command;
+    if (!command) {
+      return {policy,revision,fishing:!!cfg.fishing};
+    }
+    if (!['save','pause','resume','fish','hit','eat'].includes(command)) throw Error('Modul tidak tersedia.');
+    if (command!=='pause' && revision!==body.revision) throw Error('Pengaturan berubah. Buka ulang panel.');
+    if (command==='save' && (!body.policy || typeof body.policy!=='object')) throw Error('Pengaturan kosong.');
+    if (['fish','hit','eat'].includes(command) && typeof body.on!=='boolean') throw Error('Status tidak valid.');
+    let fishing=!!cfg.fishing;
+    if (command==='fish') {
+      fishing=body.on;
+      if (fishing) policy.hit=false;
+    }
+    if (command==='hit') {
+      policy.hit=body.on;
+      if (policy.hit) fishing=false;
+    }
+    if (command==='eat') policy.eat=body.on;
+    if (command==='pause' || command==='resume') policy.paused=command==='pause';
+    const next=validateSettings(command==='save'?{...body.policy,paused:policy.paused,hit:policy.hit,eat:policy.eat}:policy);
+    const previous={automation:cfg.automation,fishing:cfg.fishing,fishingOpts:cfg.fishingOpts};
+    cfg.automation={...next,revision:revision+1};
+    cfg.fishing=fishing;
+    cfg.fishingOpts={...cfg.fishingOpts,rodMinLeft:next.rodMin,recastDelay:next.recast};
+    try { saveConfig(); } catch {
+      Object.assign(cfg,previous);
+      throw Error('Pengaturan gagal disimpan.');
+    }
+    if (session) {
+      session.automation=cfg.automation;
+      if (command==='resume') session.emergencyStop=false;
+      if (command==='pause' || pauseReason(session)) {
+        session.stopMacros?.(pauseReason(session));
+        session.fisher?.wake();
+      }
+      if (command==='fish' || command==='hit') session.moduleJob=null;
+      if (command==='fish') moduleAction(session,body.on?'Start fishing':'Stop fishing');
+      if (command==='hit') moduleAction(session,body.on?'Start auto hit':'Stop auto hit',next);
+      if (command==='eat') session.macroAutoEat={owner:actor.id,enabled:body.on,food:next.hunger};
+      if (command==='save') {
+        if (session.hit) session.hit=next;
+        if (session.macroAutoEat) session.macroAutoEat.food=next.hunger;
+        if (session.fishingOptions) Object.assign(session.fishingOptions,cfg.fishingOpts);
+      }
+    }
+    if (command==='pause' && (!session?.booted || bot.state==='reconnecting')) bot.stop();
+    return {ok:true,revision:revision+1};
+  }
+
+  async function notifyFailure(owner,bot) {
+    if (!bot.cfg?.automation?.notify || !owns({id:owner},bot) || !JID.test(owner)) return;
+    const key='failure:'+owner+':'+bot.name;
+    if (cooldowns.get(key)?.exp>Date.now()) return;
+    cooldowns.set(key,{exp:Date.now()+300000});
+    await notify.sendWhatsApp(owner,'BotMC · Otomatisasi '+bot.name+' berhenti. Periksa riwayat di My Bot.',{linkPreview:false});
+  }
+
+  function lobbyMacro(actor, body) {
+    const bot = manager.get(body.bot);
+    if (!owns(actor, bot) || actor.admin || bot.cfg.auth === 'disabled') throw Error('Bot tidak tersedia.');
+    const config = bot.cfg;
+    const lobby = config.lobby;
+    const revision = lobby.revision ?? 0;
+    if (body.action === 'saveLobby') {
+      if (body.revision !== revision) throw Error('Pengaturan sudah berubah. Buka ulang macro lobi.');
+      const steps = validateSteps(body.steps);
+      if (config.auth === 'microsoft' && steps.some(step => step.type === 'Login')) throw Error('Akun Microsoft menggunakan kode perangkat.');
+      const password = body.password ?? '';
+      if (typeof password !== 'string' || password.length > 128 || /[\s\x00-\x1f\x7f]/.test(password) ||
+          (password && (config.auth === 'microsoft' || !steps.some(step => step.type === 'Login')))) throw Error('Periksa password /login.');
+      const previous = {lobby, password:config.password, passwordEnc:config.passwordEnc};
+      const encrypted = password ? seal(password, bot.name) : config.passwordEnc;
+      config.lobby = {...lobby, steps, enabled:steps.some(step => ['Destination','Click slot'].includes(step.type)), revision:revision+1};
+      if (password) {
+        config.password = '';
+        config.passwordEnc = encrypted;
+      }
+      try { saveConfig(); }
+      catch {
+        Object.assign(config, previous);
+        throw Error('Pengaturan lobi gagal disimpan.');
+      }
+    }
+    return {defaults:lobbySteps({enabled:true},config.auth),hotbar:lobby.hotbar,slot:lobby.slot,auth:config.auth,username:config.auth==='microsoft' ? (bot.session?.profileName || config.profileName || 'Akun belum tersambung') : (bot.session?.bot?.username || config.username),
+      server:cfg.server?.host,steps:lobbySteps(config.lobby,config.auth), revision:config.lobby.revision ?? 0,
+      hasPassword:config.auth !== 'microsoft' && !!(config.password || config.passwordEnc)};
+  }
+
   function resetBotPassword(actor, bot, password) {
-    if (!actor.admin || !owns(actor, bot) || bot.cfg.auth === 'disabled') throw new Error('Bot tidak tersedia.');
+    if (!actor.admin || !owns(actor, bot) || bot.cfg.auth !== 'offline') throw new Error('Password server hanya tersedia untuk bot Offline.');
     if (typeof password !== 'string' || password.length > 128 || /\s/.test(password)) throw new Error('Password tidak valid.');
     const before = { password: bot.cfg.password, passwordEnc: bot.cfg.passwordEnc };
     bot.cfg.password = '';
@@ -351,7 +451,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
 
   return { settings, deathSettings, updateDeath, notifyPlayer,
     setOnlinePlayers: getPlayers => { onlinePlayers = getPlayers; },
-    account, owns, list, passwordFor, redeem, updateAccount, add, resetBotPassword, control, webhook };
+    account, owns, list, automation, notifyFailure, lobbyMacro, passwordFor, redeem, updateAccount, add, resetBotPassword, control, webhook };
 }
 
 module.exports = { createMembers, whatsappSender };

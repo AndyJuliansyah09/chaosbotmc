@@ -1,5 +1,6 @@
 'use strict';
 
+const {actions:moduleActions,validateHit,moduleAction,pauseReason,hitTick} = require('./automation');
 const { DatabaseSync } = require('node:sqlite');
 const { mkdirSync } = require('node:fs');
 const path = require('node:path');
@@ -23,14 +24,17 @@ const ready = bot => bot.session?.booted && !bot.session.dead && bot.session.bot
 const finite = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
 const matches = (value, filter) => String(value ?? '').toLowerCase().includes(String(filter ?? '').toLowerCase());
 const {createGuiRun,validateGui,validateWindowFilters,matchesWindow} = require('./macro-gui');
-const {itemName,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
+const {itemName,validateItemFilter,protectedItem,itemChoices} = require('./macro-items');
+const {inventoryKey,validateInventoryEvent,observeInventory} = require('./macro-inventory-events');
 const {createMiningRun,validateMining,heldItem,remainingDurability} = require('./macro-mining');
 const {playerActions,validatePlayerAction,createControlRun,runPlayerAction} = require('./macro-actions');
 const {inventoryActions,validateInventoryAction,runInventoryAction} = require('./macro-inventory-actions');
 const {eatActions,validateEat,selectFood,allowedFood,eat} = require('./macro-eat');
+const {calculate,readPrice} = require('./macro-values');
 const {validateCheck,validateInventoryFull,inventoryFull,validateLoop,validateVariable,convertValue,
   interpolate,evaluate,collect,repeat,createTaskLocks} = require('./macro-flow');
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
+const authCommand = text => /^\s*\/+(?:[\w.-]+:)?(?:login|l|log|register|reg|changepass(?:word)?|password|auth|pin)(?:\s|$)/i.test(text);
 const validChat = (text,limit = 250) => typeof text === 'string' && text.trim().length > 0 &&
   text.length <= limit && !/[\u0000-\u001f\u007f]/.test(text);
 
@@ -66,7 +70,7 @@ function proximityChangedMessage(type) {
 
 function stateTriggerValue(type,config,client,motion) {
   if (type === 'Bot stops moving') return motion.still(config);
-  const remaining = remainingDurability(client,heldItem(client,config.hand),config.item);
+  const remaining = remainingDurability(client,heldItem(client,config.hand),config);
   return remaining !== null && remaining <= config.remaining;
 }
 
@@ -123,6 +127,7 @@ function validate(macro,{allowCut = false} = {}) {
     }
     if ((node.type !== 'If' && ('yes' in node || 'no' in node)) ||
         (!['Repeat','For each','One at a time'].includes(node.type) && 'body' in node)) throw Error('Cabang node tidak valid.');
+    validateItemFilter(node.config);
     ids.add(node.id);
     return node.config;
   }
@@ -161,6 +166,14 @@ function validate(macro,{allowCut = false} = {}) {
     for (const node of list) {
       const c = config(node);
       if (++total > 100) throw Error('Maksimum 100 step.');
+      if (moduleActions.has(node.type)) {
+        if (node.type==='Start auto hit') validateHit(c);
+        continue;
+      }
+      if (node.type==='Record income') {
+        if (typeof c.variable!=='string' || !/^[a-zA-Z_]\w{0,63}$/.test(c.variable)) throw Error('Isi variabel harga.');
+        continue;
+      }
       if (playerActions.has(node.type)) {
         validatePlayerAction(node.type,c);
         continue;
@@ -176,6 +189,7 @@ function validate(macro,{allowCut = false} = {}) {
       switch (node.type) {
         case 'Chat':
           if (!validChat(c.text)) throw Error('Pesan Chat tidak valid.');
+          if (authCommand(c.text)) throw Error('Gunakan Login & Lobi untuk autentikasi server.');
           break;
         case 'Wait':
           if (!finite(c.seconds,1,1800)) throw Error('Wait harus antara 1 dan 1800 detik.');
@@ -220,11 +234,34 @@ function validate(macro,{allowCut = false} = {}) {
   return connected;
 }
 
-function createMacros({manager, members, file = path.join('data','macros.sqlite'), interval = 250}) {
+function portableMacro(macro,community=false) {
+  const unsafe=/(?:password|secret|token|api[_-]?key|\/login\b|\/register\b|\/l\s|bearer\s)/i;
+  const allowed=new Set(['Join','Timer','Schedule','Wait','Start fishing','Stop fishing','Start auto hit',
+    'Stop auto hit','Enable auto eat','Disable auto eat','Inventory full','Tool durability','Damaged','Death',
+    'Repeat','If','Move','Walk to','Jump once','Look','Sneak once','World change','Bot stops moving']);
+  function copy(node) {
+    if (community && !allowed.has(node.type)) throw Error('Template komunitas tidak mengizinkan '+node.type+'.');
+    const {id,type,config}=node;
+    if (unsafe.test(JSON.stringify(config)) || (type==='Chat' && /^\s*\/(?:reg|auth|pin|changepass)\b/i.test(config.text))) {
+      throw Error('Hapus perintah atau nilai rahasia sebelum berbagi.');
+    }
+    const result={id,type,config};
+    for (const branch of ['yes','no','body']) if (node[branch]) result[branch]=node[branch].map(copy);
+    return result;
+  }
+  const {name}=macro;
+  if (unsafe.test(name)) throw Error('Periksa nama macro.');
+  return {name,trigger:copy(macro.trigger),steps:macro.steps.map(copy),stops:macro.stops.map(copy)};
+}
+
+function createMacros({manager, members, hub, file = path.join('data','macros.sqlite'), interval = 250}) {
   mkdirSync(path.dirname(file), {recursive:true});
   const db = new DatabaseSync(file);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS templates (id TEXT PRIMARY KEY, owner TEXT, source TEXT, body TEXT, UNIQUE(owner,source));
+    CREATE TABLE IF NOT EXISTS hourly_stats (owner TEXT,bot TEXT,hour INTEGER,metric TEXT,value REAL,
+      PRIMARY KEY(owner,bot,hour,metric));
     CREATE TABLE IF NOT EXISTS macros (owner TEXT, id TEXT, version INTEGER, body TEXT, PRIMARY KEY(owner,id));
     CREATE TABLE IF NOT EXISTS macro_runs (id INTEGER PRIMARY KEY, owner TEXT, macro TEXT, bot TEXT, mode TEXT, start INTEGER, finish INTEGER, state TEXT, log TEXT);
     CREATE INDEX IF NOT EXISTS macro_runs_owner ON macro_runs(owner,id DESC);
@@ -233,6 +270,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       PRIMARY KEY(owner,macro,bot));
     UPDATE macro_runs SET state='Interrupted', finish=unixepoch()*1000 WHERE state IN ('Queued','Running');
   `);
+  const addMetric=db.prepare('INSERT INTO hourly_stats VALUES(?,?,?,?,?) ON CONFLICT(owner,bot,hour,metric) DO UPDATE SET value=value+excluded.value');
   const records = db.prepare('SELECT owner, id, version, body FROM macros');
   const write = db.prepare('INSERT INTO macros VALUES(?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET version=excluded.version, body=excluded.body');
   const find = db.prepare('SELECT version,body FROM macros WHERE owner=? AND id=?');
@@ -258,7 +296,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         const macro = JSON.parse(body);
         if (macro.id !== id) throw Error('ID macro tidak sesuai.');
         // Older editors saved disconnected drafts. Keep them editable, but never arm them.
-        if (!validate(macro,{allowCut:true})) macro.auto = false;
+        macro.auto = validate(macro,{allowCut:true}) && macro.auto===true;
         const schedule = macro.trigger.type === 'Schedule' && new Intl.DateTimeFormat('en-CA',{
           timeZone:macro.trigger.config.zone,year:'numeric',month:'2-digit',day:'2-digit',
           hour:'2-digit',minute:'2-digit',hourCycle:'h23',
@@ -283,7 +321,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
   }
   function online(bot,session) {
     const entry = attached.get(bot);
-    return bot.session === session && ready(bot) && entry?.session === session &&
+    return bot.session === session && !pauseReason(session) && ready(bot) && entry?.session === session &&
       !entry.dead && !entry.ended && !entry.awaitingPosition;
   }
   function discardQueued(bot,reason,match,state = 'Interrupted') {
@@ -312,7 +350,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     type === 'Dialog opens' ? matchesDialog(node.config,payload.dialog) :
     type === 'Block broken' ? matchesBlockBroken(node.config,payload.blocks) :
     worldEventTypes.includes(type) ? matchesWorldEvent(type,node.config,payload) :
-    inventoryChanges.includes(type) ? payload.item === itemName(node.config.item) && payload.amount >= (node.config.amount ?? 1) : true
+    inventoryChanges.includes(type) ? (payload.changes.get(inventoryKey(node.config)) ?? 0) >= (node.config.amount ?? 1) : true
   );
   function dispatch(bot, type, payload = {}, checkStops = true) {
     if (closing || bot.session?.manual || (type !== 'Death' && !online(bot,bot.session))) return;
@@ -364,7 +402,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     for (const key of entry.motionKeys) entry.samples.delete(key);
     running.get(bot)?.motionStops.clear();
   }
-  function maybeAutoEat(bot,entry,now) {
+  function maybeAutoEat(bot,entry,now,waitingJob) {
     const {session}=entry;
     const setting=session.macroAutoEat;
     if (!setting) return;
@@ -373,7 +411,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       session.macroAutoEat=undefined;
       return;
     }
-    if (!setting.enabled || entry.meal || running.has(bot) || queues.has(bot) || now<(entry.nextMeal ?? 0)) return;
+    if (!setting.enabled || entry.meal || running.get(bot)!==waitingJob || now<(entry.nextMeal ?? 0)) return;
+    if (session.bot.food>setting.food) {
+      setting.status='';
+      return;
+    }
+    if (!waitingJob && queues.get(bot)?.[0]?.macro.steps[0]?.type==='Disable auto eat') return;
     const client=session.bot;
     const fisher=session.fishingEnabled ? session.fisher : null;
     const eligible=(allowFisherUse=false)=>online(bot,session) && !session.manual && access(setting.owner,bot) &&
@@ -384,8 +427,13 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     // and make all inventory checks again after its current work has stopped.
     if (!eligible(!!fisher)) return;
     const food=selectFood(client,setting.foodItem);
-    if (!food) return;
+    if (!food) {
+      setting.status='Makanan biasa yang cocok habis.';
+      return;
+    }
     const controller=new AbortController();
+    const abortMeal=()=>controller.abort();
+    waitingJob?.controller.signal.addEventListener('abort',abortMeal,{once:true});
     entry.meal={controller,done:undefined};
     session.macroEating=true;
     entry.nextMeal=now+1500;
@@ -397,11 +445,20 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       }
       if (eligible()) {
         const current=selectFood(client,setting.foodItem);
-        if (current) await eat(client,current,controller.signal,eligible);
+        if (current) {
+          setting.status='Sedang makan';
+          await eat(client,current,controller.signal,eligible);
+          setting.status='';
+        }
       }
     })().catch(error=>{
-      if (!controller.signal.aborted) console.error('[macro auto eat]',error.message);
+      if (!controller.signal.aborted) {
+        setting.status='Makan gagal · '+(session.redactPassword?.(error.message) ?? error.message);
+        entry.nextMeal=Date.now()+5000;
+      }
     }).finally(()=>{
+      waitingJob?.controller.signal.removeEventListener('abort',abortMeal);
+      if (controller.signal.aborted) setting.status='';
       entry.meal=undefined;
       session.macroEating=false;
       if (!closing) pump(bot);
@@ -420,24 +477,33 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       else emitter.on(name,handler);
       listeners.push([emitter,name,handler]);
     };
+    const metricOwner=bot.cfg?.owner;
+    session.recordMetric=(metric,value)=>{
+      if (!closing && metricOwner && bot.session===session && access(metricOwner,bot)) {
+        addMetric.run(metricOwner,bot.name,Math.floor(Date.now()/3600000),metric,value);
+      }
+    };
+    on('macroMined',()=>session.recordMetric('blocks',1));
     const inventory = client.inventory?.items && observeInventory(client.inventory,(type,payload) => {
       if (online(bot,session)) dispatch(bot,type,payload);
     });
     const blocks = observeBlockBreaks(client,blocks=>dispatch(bot,'Block broken',{blocks}));
-    session.stopMacros = () => {
+    session.stopMacros = (reason='Kontrol manual mengambil alih.') => {
+      entry.joinPending=false;
       entry.samples.clear();
       entry.sign.clear();
       client.macroDialog?.clear();
       blocks.clear();
       resetMotion(bot,entry);
       pendingWorld = null;
-      interrupt(bot,'Kontrol manual mengambil alih.',job => job.session === session);
+      interrupt(bot,reason,job => job.session === session);
       entry.meal?.controller.abort();
       return Promise.all([running.get(bot)?.done,entry.meal?.done]);
     };
     const entry = {session, full:new Map(), timers:new Map(), samples:new Map(), motionKeys:new Set(),
       motion:createMotionHistory(), sign:createSignTracker(client),remove() {
       delete session.stopMacros;
+      delete session.recordMetric;
       this.meal?.controller.abort();
       inventory?.close();
       for (const [emitter,name,action] of listeners) emitter.removeListener(name,action);
@@ -551,7 +617,9 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         if (Number.isFinite(distance) && distance >= 1 && !entry.dead && !pendingWorld) {
           entry.sign.clear();
           resetMotion(bot,entry);
+          const priorRun=running.get(bot);
           dispatch(bot,'Teleported',{distance,world:currentDimension});
+          if (priorRun) client.emit('macroTeleport');
         }
       },client._client);
     }
@@ -590,7 +658,8 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       dispatch(bot,'Chat message',{text,sender:author.username});
     });
     attached.set(bot,entry);
-    dispatch(bot,'Join');
+    entry.joinPending=!!pauseReason(session) && !session.automation?.paused && !session.emergencyStop;
+    if (!entry.joinPending) dispatch(bot,'Join');
     return entry;
   }
   function tick() {
@@ -609,6 +678,26 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (!ready(bot)) continue;
       const entry = attached.get(bot) || attach(bot);
       if (entry.ended || entry.dead || entry.awaitingPosition) continue;
+      const session=bot.session;
+      if (session.automation?.emergency && session.bot.health<=session.automation.emergency && !session.emergencyStop) {
+        session.emergencyStop=true;
+        members.notifyFailure?.(bot.cfg.owner,bot).catch(()=>{});
+      }
+      const blocked=pauseReason(session,now);
+      if (blocked) {
+        if (!entry.paused) {
+          interrupt(bot,blocked);
+          entry.meal?.controller.abort();
+          session.fisher?.wake();
+          entry.paused=true;
+        }
+        continue;
+      }
+      if (entry.paused) {
+        entry.paused=false;
+        if (entry.joinPending && !session.manual) dispatch(bot,'Join');
+        entry.joinPending=false;
+      }
       if (bot.session.manual) {
         entry.meal?.controller.abort();
         entry.sign.clear();
@@ -618,11 +707,23 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         interrupt(bot,'Kontrol manual mengambil alih.');
         continue;
       }
-      if (entry.meal && bot.session.macroAutoEat && !access(bot.session.macroAutoEat.owner,bot)) entry.meal.controller.abort();
+      const policy=bot.session.macroAutoEat;
+      if (policy && !access(policy.owner,bot)) {
+        entry.meal?.controller.abort();
+        bot.session.macroAutoEat=undefined;
+      }
       if (running.has(bot) || queues.has(bot)) interrupt(bot,'Akses bot dicabut.',job=>!access(job.owner,bot));
       entry.motion.record(entry.session.bot.entity.position);
       entry.sign.read();
       const active = running.get(bot);
+      // Long continuous actions have no safe interval to change the held item.
+      // At critical hunger, yield control to the food policy between runs.
+      if (active && policy?.enabled && !entry.meal && bot.session.bot.food<=Math.min(6,policy.food)) {
+        active.hungrySince ??= now;
+        if (now-active.hungrySince>=15000) active.controller.abort('Auto eat · lapar kritis saat kontrol masih dipakai.');
+      } else if (active) {
+        active.hungrySince=undefined;
+      }
       checkStateStops(active);
       const observedKeys = new Set();
       const motionKeys = new Set();
@@ -641,10 +742,9 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           const identity = [owner,macro.id,bot.name];
           if (prior === undefined) prior = readTrigger.get(...identity)?.full ?? null;
           const fire = full && (prior === null ? c.fireAlreadyFull !== false : prior === 0);
-          if (fire && (queues.get(bot)?.length ?? 0) >= 10) continue;
+          if (fire && !enqueueAuto(owner,macro,bot,{})) continue;
           if (prior !== Number(full)) storeFull.run(...identity,Number(full));
           entry.full.set(key,Number(full));
-          if (fire) enqueueAuto(owner,macro,bot,{});
         } else if (type === 'Timer') {
           const timer = entry.timers.get(key);
           const delay = (c.seconds + Math.random() * (c.jitter || 0)) * 1000;
@@ -661,17 +761,22 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       for (const key of entry.samples.keys()) if (!observedKeys.has(key)) entry.samples.delete(key);
       entry.motionKeys = motionKeys;
       pump(bot);
-      maybeAutoEat(bot,entry,now);
+      if (session.hit && !entry.sign.read() && access(bot.cfg.owner,bot)) {
+        try { hitTick(session,now); }
+        catch { session.hit=null; bot.log?.('Auto Hit dijeda karena target tidak tersedia.'); }
+      }
     }
   }
   function complete(job,state,message) {
-    if (message) job.log.push(message);
+    if (state==='Failed' && job.bot.cfg?.automation?.notify) members.notifyFailure?.(job.owner,job.bot).catch(()=>{});
+    if (job.nodeId && state==='Failed') job.log.push('@node:'+job.nodeId);
+    if (message) job.log.push(job.session.redactPassword?.(message) ?? message);
     updateRun.run(state,Date.now(),JSON.stringify(job.log),job.id);
   }
   function canEnqueue(owner,macro,bot,mode) {
     const queue = queues.get(bot) || [];
     const entry = attached.get(bot);
-    return !closing && !!bot.session && !bot.session.manual && !(entry?.session === bot.session && entry.ended) &&
+    return !closing && !!bot.session && !pauseReason(bot.session) && !bot.session.manual && !(entry?.session === bot.session && entry.ended) &&
       (mode === 'Auto' || ready(bot)) && queue.length < 10 &&
       !(mode === 'Auto' && queue.some(job => job.owner === owner && job.macro.id === macro.id && job.mode === mode));
   }
@@ -686,6 +791,9 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
   }
   function pump(bot) {
     if (closing || running.has(bot) || !online(bot,bot.session) || bot.session.manual || attached.get(bot).meal) return;
+    const entry = attached.get(bot);
+    maybeAutoEat(bot,entry,Date.now());
+    if (entry.meal) return;
     const queue = queues.get(bot);
     while (queue?.length) {
       const job = queue.shift();
@@ -739,6 +847,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     const {bot,session,macro,controller} = job;
     const timeout = setTimeout(() => controller.abort('Batas waktu run tercapai.'),1800000);
     const vars = new Map();
+    const prices=new Map();
+    let confirmedSale=false;
+    job.variables={};
+    let background=false;
     // Track chat-derived text across assignments and nested iteration bindings.
     const chatVars = new Set();
     let dispatched = 0;
@@ -746,11 +858,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
     let pendingProximity = !!job.payload.proximity;
     let gui, mining, controls;
     let pendingStateEdge = !!job.payload.stateEdge;
+    let pendingWindow = job.payload.window;
     let pendingSign = job.payload.sign;
     let pendingDialog = job.payload.dialog;
     const condition = config => evaluate(config,session.bot,vars,job.motion,job.sign);
     function stepLog(message) {
-      job.log.push(message);
+      job.log.push(session.redactPassword?.(message) ?? message);
       if (job.log.length > 250) job.log.shift();
       updateRun.run('Running',null,JSON.stringify(job.log),job.id);
     }
@@ -778,6 +891,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         controller.abort(stateChangedMessage(macro.trigger.type));
         controller.signal.throwIfAborted();
       }
+      if (pendingWindow && session.bot.currentWindow!==pendingWindow) {
+        controller.abort('Menu pemicu sudah tertutup atau diganti.');
+        controller.signal.throwIfAborted();
+      }
       if (pendingSign && job.sign.read() !== pendingSign) {
         controller.abort('Editor papan tanda pemicu sudah berganti atau ditutup.');
         controller.signal.throwIfAborted();
@@ -790,6 +907,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       pendingFull = false;
       pendingProximity = false;
       pendingStateEdge = false;
+      pendingWindow = undefined;
       pendingSign = undefined;
       pendingDialog = undefined;
     }
@@ -798,14 +916,41 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         check();
         if (node.cut) return false;
         if (++dispatched > 1000) throw Error('Batas 1000 langkah per run terlampaui.');
+        job.nodeId=node.id;
+        job.stepAt=Date.now();
         stepLog(node.type);
         const c = node.config;
+        if (moduleActions.has(node.type)) {
+          beforeAction();
+          moduleAction(session,node.type,c);
+          session.moduleJob=job.id;
+          background=node.type.startsWith('Start ');
+          continue;
+        }
+        if (node.type==='Record income') {
+          const price=vars.get(c.variable);
+          if (!confirmedSale || confirmedSale!==prices.get(c.variable) || !Number.isFinite(price) || price<0) {
+            throw Error('Baca harga GUI lalu gunakan slot yang sama dengan konfirmasi chat server.');
+          }
+          session.recordMetric?.('income',price);
+          confirmedSale=false;
+          prices.clear();
+          continue;
+        }
         if (playerActions.has(node.type)) {
           if (mining?.isHeld() && !node.type.startsWith('Release ')) {
             throw Error(node.type+' · lepaskan klik kiri sebelum memakai kontrol bot.');
           }
           controls ??= createControlRun(session.bot,controller);
-          await runPlayerAction(node.type,c,session.bot,vars,controls,controller.signal,beforeAction,check);
+          try {
+            await runPlayerAction(node.type,c,session.bot,vars,controls,controller.signal,beforeAction,check);
+          } catch(error) {
+            if (node.type!=='Walk to' || !bot.cfg?.automation?.antiStuck || !error.message.includes('terhalang dan tidak mendekati')) throw error;
+            stepLog('Anti Stuck · cek ulang jalur ke koordinat yang sama.');
+            await sleep(750,null,{signal:controller.signal});
+            check();
+            await runPlayerAction(node.type,c,session.bot,vars,controls,controller.signal,beforeAction,check);
+          }
           continue;
         }
         if (inventoryActions.has(node.type)) {
@@ -821,9 +966,33 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           }
           beforeAction();
           session.macroAutoEat={owner:job.owner,enabled:node.type==='Enable auto eat',food:c.food,foodItem};
+          attached.get(bot).nextMeal=0;
           continue;
         }
-        if (node.type === 'Wait') await sleep(c.seconds*1000,null,{signal:controller.signal});
+        if (node.type === 'Wait') {
+          const yieldControl=background && !controls?.isHeld() && !mining?.isHeld() && !session.bot.currentWindow;
+          if (yieldControl) session.macroControl=false;
+          const until=performance.now()+c.seconds*1000;
+          // At a safe pause, a long Wait must not starve the food policy.
+          while (performance.now()<until) {
+            check();
+            const canEat=session.macroAutoEat?.enabled && !controls?.isHeld() && !mining?.isHeld();
+            if (canEat) {
+              const entry=attached.get(bot);
+              maybeAutoEat(bot,entry,Date.now(),job);
+              if (entry.meal) await entry.meal.done;
+              check();
+            }
+            const left=until-performance.now();
+            if (left>0) await sleep(canEat ? Math.min(1000,left) : left,null,{signal:controller.signal});
+          }
+          if (yieldControl) {
+            session.macroControl=true;
+            session.fisher?.wake();
+            await session.fisher?.idle();
+            check();
+          }
+        }
         if (node.type === 'Write on sign') {
           if (mining?.isHeld() || session.bot.targetDigBlock) throw Error('Write on sign · lepaskan klik kiri terlebih dahulu.');
           await writeSign(session.bot,job.sign,c,job.payload.sign,controller.signal,check,beforeAction);
@@ -840,26 +1009,51 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         }
         if (node.type === 'Release left click') await mining.release();
         if (node.type === 'Wait for') await gui.waitFor(c);
-        if (node.type === 'Use GUI') await gui.use(c);
+        if (node.type === 'Use GUI') {
+          const menu=gui.current();
+          const quote=[...prices.values()].find(q=>q.menu===menu && q.config.slot===c.slot && itemName(q.config.item)===itemName(c.item));
+          if (quote && readPrice(menu,quote.config)!==quote.value) throw Error('Harga berubah. Baca ulang sebelum klik.');
+          await gui.use(c);
+          confirmedSale=c.result?.trim() && quote;
+        }
         if (node.type === 'Close GUI') await gui.close(c);
         if (node.type === 'Chat') {
           let fromChat = false;
           const text = interpolate(c.text,vars,name => { if (chatVars.has(name)) fromChat = true; });
           if (!validChat(text,session.bot.supportFeature?.('lessCharsInChat') ? 100 : 250)) throw Error('Hasil Chat tidak valid.');
+          if (authCommand(text)) throw Error('Gunakan Login & Lobi untuk autentikasi server.');
           if (fromChat && text.trimStart().startsWith('/')) throw Error('Chat pemain tidak boleh digunakan dalam perintah.');
           for (let delay = bot.chatCooldownRemaining(); delay > 0; delay = bot.chatCooldownRemaining()) {
             await sleep(delay,null,{signal:controller.signal});
             check();
           }
           beforeAction();
+          if (/^\/(?:[\w.-]+:)?sell\s+all(?:\s|$)/i.test(text.trim()) &&
+              session.bot.inventory?.items?.().some(protectedItem)) {
+            throw Error('Penjualan dibatalkan · tas atau hotbar berisi item dengan metadata.');
+          }
           const sent = bot.sendChat(text);
           if (!sent.ok) throw Error(sent.error);
         }
         if (node.type === 'Set variable') {
           let fromChat = c.source === 'Trigger chat';
-          const raw = fromChat ? job.payload.text : typeof c.value !== 'string' ? c.value :
-            interpolate(c.value,vars,name => { if (chatVars.has(name)) fromChat = true; });
+          const track = name => { if (chatVars.has(name)) fromChat = true; };
+          let raw=c.value;
+          if (fromChat) raw=job.payload.text;
+          else if (c.source==='Calculation') {
+            raw=calculate(c.expression,token=>convertValue(interpolate(token,vars,track),'Number'));
+          } else if (c.source==='GUI price') {
+            beforeAction(false);
+            raw=readPrice(gui ? gui.current() : session.bot.currentWindow,c);
+          } else if (typeof raw==='string') raw=interpolate(raw,vars,track);
           vars.set(c.name,convertValue(raw,c.valueType));
+          if (c.source==='GUI price') {
+            prices.clear();
+            prices.set(c.name,{menu:session.bot.currentWindow,config:c,value:raw});
+            confirmedSale=false;
+          } else prices.delete(c.name);
+          const value=vars.get(c.name);
+          job.variables[c.name]=!fromChat && ['number','boolean'].includes(typeof value) && !/pass|token|secret|code|key/i.test(c.name) ? value : '•••';
           if (fromChat) chatVars.add(c.name);
           else chatVars.delete(c.name);
         }
@@ -920,7 +1114,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
           (step.yes && (hasSteps(step.yes,types) || hasSteps(step.no,types))) ||
           (step.body && hasSteps(step.body,types)));
       }
-      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Write on sign','Hold item','Hold left click','Left click once',...playerActions,...inventoryActions,...eatActions])) {
+      if (hasSteps(macro.steps,['Wait for','Use GUI','Close GUI','Write on sign','Hold item','Hold left click','Left click once',...playerActions,...inventoryActions,...eatActions,...moduleActions])) {
         session.macroControl = true;
         if (session.fisher) {
           session.fisher.wake();
@@ -943,6 +1137,10 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       check();
       complete(job,connected ? 'Completed' : 'Failed',connected ? null : 'Jalur terputus.');
     } catch (error) {
+      if (session.moduleJob===job.id && background) {
+        session.hit=null;
+        session.setFishing(false);
+      }
       complete(job,controller.signal.aborted ? 'Stopped' : 'Failed',
         controller.signal.aborted ? String(controller.signal.reason) : String(error.message));
     } finally {
@@ -969,12 +1167,24 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
   function runTick() {
     try { tick(); } catch (error) { console.error('[macros]',error.message); }
   }
+  // A reconnect can deliver its first inventory or player event before the next tick.
+  function sessionReady({name,state}) {
+    if (closing || !['survival','acid','fishing'].includes(state)) return;
+    const bot=manager.list.find(instance=>instance.name===name);
+    if (bot && ready(bot) && attached.get(bot)?.session!==bot.session) runTick();
+  }
+  hub?.on('status',sessionReady);
   runTick();
   const timer = setInterval(runTick,interval).unref();
   return {
     list(owner) {
       return {
+        live:[...running.values()].filter(job=>job.owner===owner && access(owner,job.bot)).map(job=>({
+          id:job.id,macro:job.macro.id,bot:job.bot.name,node:job.nodeId,at:job.stepAt,variables:job.variables
+        })),
         macros:definitions.filter(row => row.owner === owner && row.macro).map(row => ({...row.macro,version:row.version})),
+        meals:manager.list.filter(bot=>access(owner,bot) && bot.session?.macroAutoEat?.owner===owner &&
+          bot.session.macroAutoEat.enabled).map(bot=>({bot:bot.name,status:bot.session.macroAutoEat.status || ''})),
         problems:definitions.filter(row => row.owner === owner && row.problem).map(({id,problem})=>({id,problem})),
         runs:db.prepare('SELECT * FROM macro_runs WHERE owner=? ORDER BY id DESC LIMIT 100').all(owner)
           .filter(row => manager.list.some(bot => bot.name === row.bot && access(owner,bot)))
@@ -982,6 +1192,41 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       };
     },
     mutate(owner, body) {
+      if (body?.action==='history') {
+        const {before=Number.MAX_SAFE_INTEGER,macro=null}=body;
+        if (!Number.isSafeInteger(before) || before<=0 || (macro!==null && (typeof macro!=='string' || !idPattern.test(macro)))) throw Error('Filter riwayat tidak valid.');
+        const rows=db.prepare('SELECT * FROM macro_runs WHERE owner=? AND id<? AND (? IS NULL OR macro=?) ORDER BY id DESC LIMIT 101')
+          .all(owner,before,macro,macro);
+        const runs=rows.slice(0,100).filter(row=>manager.list.some(bot=>bot.name===row.bot && access(owner,bot)))
+          .map(row=>({...row,log:JSON.parse(row.log)}));
+        return {runs,before:rows.length>100?rows[99].id:null};
+      }
+      if (body?.action==='gallery') {
+        const templates=db.prepare('SELECT * FROM templates ORDER BY rowid DESC LIMIT 100').all()
+          .map(row=>({id:row.id,mine:row.owner===owner,macro:JSON.parse(row.body)}));
+        return {templates};
+      }
+      if (body?.action==='unpublish') {
+        db.prepare('DELETE FROM templates WHERE owner=? AND id=?').run(owner,body.id);
+        return {ok:true};
+      }
+      if (body?.action==='import') {
+        const macro={...body.macro,id:require('node:crypto').randomUUID(),auto:false,assignment:{mode:'explicit',bots:[]}};
+        validate(macro);
+        return {macro:{...portableMacro(macro),id:macro.id,auto:false,assignment:macro.assignment}};
+      }
+      if (body?.action==='stats') {
+        const bot=manager.list.find(item=>item.name===body.bot && access(owner,item));
+        if (!bot) throw Error('Bot tidak tersedia.');
+        const rows=db.prepare('SELECT hour,metric,value FROM hourly_stats WHERE owner=? AND bot=? AND hour>=? ORDER BY hour DESC')
+          .all(owner,bot.name,Math.floor(Date.now()/3600000)-23);
+        return {rows};
+      }
+      if (body?.action==='items') {
+        const bot=manager.list.find(bot=>bot.name===body.bot && access(owner,bot));
+        if (!bot || !ready(bot)) throw Error('Pilih bot online yang dapat diakses.');
+        return {items:itemChoices(bot.session.bot,body.menu===true)};
+      }
       if (!body || typeof body.id !== 'string' || !idPattern.test(body.id)) throw Error('ID macro tidak valid.');
       if ('bot' in body && (typeof body.bot !== 'string' || !body.bot.trim())) throw Error('Nama bot tidak valid.');
       const current = find.get(owner,body.id);
@@ -1031,7 +1276,19 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
         return {ok:true};
       }
       if ('version' in body && current.version !== body.version) throw Error('Versi macro berubah. Muat ulang dashboard.');
+      if (body.action==='export' || body.action==='publish') {
+        const source=JSON.parse(current.body);
+        validate(source);
+        const macro=portableMacro(source,body.action==='publish');
+        if (body.action==='publish') {
+          if (db.prepare('SELECT count(*) AS n FROM templates WHERE owner=? AND source<>?').get(owner,body.id).n>=10) throw Error('Maksimum 10 template publik.');
+          db.prepare('INSERT INTO templates VALUES(?,?,?,?) ON CONFLICT(owner,source) DO UPDATE SET body=excluded.body')
+            .run(require('node:crypto').randomUUID(),owner,body.id,JSON.stringify(macro));
+        }
+        return {macro};
+      }
       if (body.action === 'delete') {
+        db.prepare('DELETE FROM templates WHERE owner=? AND source=?').run(owner,body.id);
         stop(owner,body.id);
         db.prepare('DELETE FROM macros WHERE owner=? AND id=?').run(owner,body.id);
         db.prepare('DELETE FROM macro_slots WHERE owner=? AND macro=?').run(owner,body.id);
@@ -1059,6 +1316,12 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       const macro = JSON.parse(current.body);
       validate(macro);
       if (macro.id !== body.id) throw Error('ID macro tidak sesuai.');
+      if (body.startAt!=null) {
+        const index=macro.steps.findIndex(step=>step.id===body.startAt);
+        if (body.action!=='test' || index<0 || !body.version) throw Error('Pilih langkah utama yang sudah disimpan.');
+        macro.steps=macro.steps.slice(index);
+        validate(macro);
+      }
       const available = targets(owner,macro).filter(bot => !body.bot || bot.name === body.bot);
       if (!available.length || (body.action === 'test' && (!body.bot || available.length !== 1))) throw Error('Pilih bot yang dapat diakses.');
       const runs = [], skipped = [];
@@ -1074,6 +1337,7 @@ function createMacros({manager, members, file = path.join('data','macros.sqlite'
       if (closing) return;
       closing = true;
       clearInterval(timer);
+      hub?.removeListener('status',sessionReady);
       for (const entry of attached.values()) entry.remove();
       for (const bot of new Set([...running.keys(),...queues.keys()])) interrupt(bot,'Worker berhenti.');
       // Database remains available for active jobs to finalize their status.
