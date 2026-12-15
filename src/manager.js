@@ -58,6 +58,7 @@ class BotInstance {
   log(...a) { console.log(`[${this.name}]`, ...a); }
 
   viewDistance() {
+    if(this.cfg.ely)return clamp(6,2,this.env.limits.maxViewDistance);
     const vd = this.cfg.viewDistance != null ? this.cfg.viewDistance : Math.max(8, modeParams(this.cfg.mode).vd);
     return clamp(Math.round(vd) || 3, 2, this.env.limits.maxViewDistance);
   }
@@ -78,6 +79,7 @@ class BotInstance {
     const s = this.session;
     const b = s && s.bot;
     return {
+      ely:!!this.cfg.ely, observer:require('./observers').observerState(this),
       lobbyReady: !!(s?.booted && s.stayInLobby && !s.dead),
       name: this.name, displayName: this.displayName,
       username: this.cfg.auth === 'microsoft' ? s?.profileName || this.cfg.profileName : b?.username || this.cfg.username,
@@ -116,6 +118,7 @@ class BotInstance {
   }
 
   sendChat(text) {
+    if(this.cfg.ely)return {ok:false,error:'ElyBot sedang mengendalikan chat'};
     const b = this.session && this.session.bot;
     if (!b?.entity || this.session.dead || !['lobby', 'survival', 'acid', 'fishing', 'manual'].includes(this.state)) return { ok: false, error: 'bot belum terhubung' };
     text = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 250);
@@ -166,12 +169,15 @@ class BotInstance {
     this.emitEvent({ type: 'bot', text: 'Terputus: ' + this.lastError, alert: false });
 
     const policy=settings(this.cfg);
+    if(this.cfg.ely && this.env.ely?.unit(this).mode==='stop' && !opts.fatal)this.wantRun=false;
     if (!this.wantRun || opts.authFailed || (opts.javaRejected && this.refreshMinecraftToken) || (!opts.fatal && (!policy.reconnect || policy.paused || sess.emergencyStop ||
         (stable ? 0 : this.attempts) >= policy.retries))) {
+      if(this.wantRun&&this.cfg.ely)this.env.ely?.halt(this,'Reconnect berhenti. Periksa akun dan batas percobaan.');
       this.wantRun = false;
       return this.setState('stopped');
     }
     if (opts.fatal) {
+      if(this.cfg.ely)this.env.ely?.halt(this,'Akses ditolak server');
       this.wantRun = false;
       this.emitEvent({ type: 'bot', text: 'Terdeteksi BAN. Auto-reconnect dihentikan.', alert: true });
       this.env.scheduleTemporaryCleanup?.(this);
@@ -209,6 +215,7 @@ class BotInstance {
   }
 
   setFishing(on) {
+    if(this.cfg.ely)throw Error('Lepaskan mode ElyBot dahulu.');
     this.cfg.fishing = !!on;
     if (on && this.cfg.automation) this.cfg.automation.hit=false;
     if (this.session) this.session.setFishing(!!on);
@@ -264,6 +271,7 @@ class Manager {
   }
 
   removeBot(instance) {
+    if(instance.cfg.ely) throw Error('Lepaskan mode ElyBot sebelum menghapus.');
     const index = this.list.indexOf(instance);
     if (index < 0) return false;
     const configs = this.env.cfg.bots;
@@ -290,7 +298,7 @@ class Manager {
 
   startAll() {
     let i = 0;
-    for (const b of this.list) if (b.cfg.enabled) b.start(i++ * 10000); // jeda agar tidak kena throttle
+    for (const b of this.list) if (b.cfg.ely ? this.ely?.resumeOnBoot(b) : b.cfg.enabled) b.start(i++ * 10000); // jeda agar tidak kena throttle
   }
   stopAll() { this.list.forEach((b) => b.stop()); }
   get(name) { return this.list.find((b) => b.name === name); }

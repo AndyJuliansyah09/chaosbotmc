@@ -52,7 +52,9 @@ store.onEvent((ev) => {
   }
 });
 
-const saveConfig = () => config.save(cfg);
+const database=process.env.BOTMC_OPERATIONS_DB || path.join(__dirname,'data',process.env.BOTMC_LOCAL_WAHA==='1'?'operations-local.sqlite':'operations.sqlite');
+const ops=require('./src/operations').openOperations(database,cfg,config.FILE);
+const saveConfig=()=>ops.transaction(()=>{ops.persistMembers();config.save(cfg);});
 const manager = new Manager({
   cfg,
   server: cfg.server,
@@ -69,11 +71,17 @@ const manager = new Manager({
 
 let members;
 try {
-  members = createMembers({ cfg, manager, notify, saveConfig });
+  members = createMembers({ cfg, manager, notify, saveConfig, ops });
 } catch (e) {
   console.error('[members]', e.message);
   process.exit(1);
 }
+manager.observers=manager.env.observers=require('./src/observers').createObservers(manager,members,ops);
+manager.ely=manager.env.ely=require('./src/ely').createEly({manager,members,ops,cfg,saveConfig});
+setInterval(()=>manager.observers.sample(),1000).unref();
+setInterval(()=>manager.ely.tick(),200).unref();
+setInterval(()=>ops.clean(),86400000).unref();
+if(cfg.members.enabled)setInterval(()=>ops.flush(notify.sendWhatsApp),750).unref();
 startWeb({ cfg, manager, hub, store, notify, hist, members });
 manager.startAll();
 console.log(`[main] ${manager.list.length} bot dikonfigurasi, server ${cfg.server.host}:${cfg.server.port}`);
@@ -105,7 +113,7 @@ process.on('unhandledRejection', (e) => console.log('[main] unhandledRejection:'
 
 function shutdown() {
   console.log('[main] shutdown...');
-  try { manager.stopAll(); hist.save(true); store.flush(true); } catch (_) {}
+  try { manager.ely.saveAll(); manager.stopAll(); hist.save(true); store.flush(true); } catch (_) {}
   setTimeout(() => process.exit(0), 500);
 }
 process.on('SIGINT', shutdown);

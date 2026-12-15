@@ -19,11 +19,12 @@ function mentionsFor(cat) {
 async function sendWhatsApp(chatId, text, extra) {
   const headers = { 'content-type': 'application/json' };
   if (C.whatsappApiKey) headers['x-api-key'] = C.whatsappApiKey;
-  const response = await fetch(C.whatsappUrl.replace(/\/+$/, '') + '/api/sendText', {
+  const response = await fetch(C.whatsappUrl.replace(/\/+$/, '') + (extra?.file?'/api/sendImage':'/api/sendText'), {
     method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(10000),
-    body: JSON.stringify({ session: C.whatsappSession || 'default', chatId, text, ...extra }),
+    body: JSON.stringify({ session: C.whatsappSession || 'default', chatId, ...(extra?.file?{caption:text}:{text}), ...extra }),
   });
-  if (!response.ok) throw new Error('WAHA HTTP ' + response.status);
+  if (!response.ok) throw Object.assign(new Error('WAHA HTTP ' + response.status),{status:response.status});
+  return response.json().catch(()=>null);
 }
 const waSent = []; // timestamp kirim WhatsApp (batas per jam, mengurangi risiko diblokir)
 function waAllowed(ev) {

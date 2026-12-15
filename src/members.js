@@ -18,7 +18,7 @@ function whatsappSender(payload) {
     payload.participantAlt, data?.key?.participantAlt, data?.Info?.SenderAlt,
   ] : [payload.from];
   const [participant, ...alternates] = [...new Set(candidates.map(phoneId).filter(Boolean))];
-  return { from: chat || phoneId(payload.from), participant, participantAlt: alternates.find(id => id.endsWith('@c.us')) };
+  return { ids:[participant,...alternates].filter(Boolean), from: chat || phoneId(payload.from), participant, participantAlt: alternates.find(id => id.endsWith('@c.us')) };
 }
 
 const TTL = 10 * 60 * 1000;
@@ -27,7 +27,7 @@ const digest = (value) => crypto.createHash('sha256').update(value).digest('hex'
 const {settings:automationSettings,validateSettings,pauseReason,moduleAction} = require('./automation');
 const {lobbySteps, validateSteps} = require('./lobby-macro');
 
-function createMembers({ cfg, manager, notify, saveConfig }) {
+function createMembers({ cfg, manager, notify, saveConfig, ops }) {
   const settings = cfg.members;
   const links = new Map();
   const messages = new Map();
@@ -49,6 +49,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
   const knownAccount = (id) => settings.accounts.find((a) => a.id === id || a.aliases?.includes(id));
   const deathGroup = () => [settings.deathGroup, cfg.notify.whatsappChatId].find(id => GROUP.test(id));
   let onlinePlayers = () => [];
+  const subscriptions=require('./subscriptions').subscriptions({ops,manager,settings,group:deathGroup,setNotifyPlayer});
   const recentDeaths = new Map();
 
   function persist(target, key, value) {
@@ -61,6 +62,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     return {
       enabled: settings.deathEnabled !== false,
       configured: !!deathGroup(),
+      ready: !!(deathGroup() && cfg.notify.whatsappUrl && manager.list.some(i=>require('./observers').liveBot(i))),
       players: onlinePlayers(),
       selected: account(actor.id)?.deathPlayers || [],
     };
@@ -76,6 +78,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     if (players.has(name) === on) return false;
     if (on) players.add(name); else players.delete(name);
     persist(member, key, [...players]);
+    ops?.audit(member.id,'notify '+kind+' '+name+' '+(on?'on':'off'));
     return true;
   }
 
@@ -96,6 +99,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     const mentions = [...new Set(settings.accounts.filter(member => member.enabled !== false &&
       member[key]?.includes(player.toLowerCase()) && JID.test(member.id)).map(member => member.id))];
     if (!mentions.length) return;
+    if (ops) return ops.queue(kind+':'+player.toLowerCase(),chatId,text.replace(/@/g,'@\u200b')+'\n'+mentions.map(id=>'@'+id.split('@')[0]).join(' '),{mentions});
     const now = Date.now();
     for (const [message, ts] of recentDeaths) if (now - ts > 1000) recentDeaths.delete(message);
     if (kind === 'death') {
@@ -156,6 +160,13 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     const member = { ...old, id, enabled: body.enabled !== false, premium: body.premium === true,
       revision: (old?.revision || 0) + 1 };
     if (typeof body.whatsappAdmin === 'boolean') member.whatsappAdmin = body.whatsappAdmin;
+    if(typeof body.aliases==='string'){
+      const aliases=[...new Set(body.aliases.split(',').map(a=>a.trim()).filter(Boolean))];
+      if(aliases.some(a=>!JID.test(a)||a===id)||aliases.length>8)throw Error('Periksa ID alias WhatsApp.');
+      if([id,...aliases].some(a=>settings.accounts.some(m=>m!==old&&(m.id===a||m.aliases?.includes(a)))))
+        throw Error('Alias sudah terdaftar pada akun lain.');
+      member.aliases=aliases;
+    }
     delete member.webPassword;
     if (old) settings.accounts[index] = member;
     else settings.accounts.push(member);
@@ -196,6 +207,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     if (!owns(actor,bot) || actor.admin) throw Error('Bot tidak tersedia.');
     const cfg=bot.cfg;
     const session=bot.session;
+    if(cfg.ely)throw Error('Otomatisasi dikendalikan ElyBot.');
     const policy=automationSettings(cfg);
     const revision=cfg.automation?.revision ?? 0;
     const command=body.command;
@@ -299,6 +311,7 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     const bot = manager.get(name);
     if (!owns(actor, bot)) throw new Error('Bot tidak ditemukan.');
     if (bot.cfg.auth === 'disabled') throw new Error('Metode login bot lama dinonaktifkan.');
+    if(bot.cfg.ely && action!=='start')throw Error('Gunakan Utility → ElyBot.');
     switch (action) {
       case 'start': if (!bot.wantRun) { bot.attempts = 0; bot.start(0); } break;
       case 'stop': bot.stop(); break;
@@ -316,21 +329,33 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
         !crypto.timingSafeEqual(Buffer.from(sig, 'hex'), crypto.createHmac('sha512', hmacKey).update(raw).digest())) return false;
     const event = JSON.parse(raw);
     const p = event.payload;
+    if (ops && event.session===(cfg.notify.whatsappSession||'default') && ['message.ack','message.ack.group'].includes(event.event) && typeof p?.id==='string') {
+      if(Number(p.ack)>=1)ops.run("UPDATE outbox SET state='ack' WHERE remote=? AND state='accepted'",p.id);
+      if(p.ack===-1)ops.run("UPDATE outbox SET state='failed',error='WAHA ACK' WHERE remote=? AND state='accepted'",p.id);
+      return true;
+    }
     if (event.event !== 'message' || event.session !== (cfg.notify.whatsappSession || 'default') ||
         !p || p.fromMe !== false || typeof p.id !== 'string' || !p.id || typeof p.body !== 'string' || p.body.length > 300) return true;
-    const { from, participant: sender, participantAlt } = whatsappSender(p);
+    const { from, participant: sender, ids } = whatsappSender(p);
     const group = GROUP.test(from);
-    const identity = knownAccount(sender) || (participantAlt && knownAccount(participantAlt));
+    const matches = new Set(ids.map(knownAccount).filter(Boolean));
+    if(matches.size>1 || ['@lid','@c.us'].some(s=>ids.filter(n=>n.endsWith(s)).length>1))return true;
+    const identity = knownAccount(sender);
+    // A second ID alone cannot authorize mutations or a login link.
+    if(!identity && matches.size) {
+      ops?.audit('system','Identitas WA belum terhubung. Admin perlu memeriksa alias.');
+      return true;
+    }
     const member = identity?.enabled !== false ? identity : undefined;
-    const match = /^b!(register|help|groupset|notify|webme|mybot|web|tagme|status|bots|add|control|players|log)(?:\s+(.*))?$/i.exec(p.body.trim());
+    const match = /^b!(register|elybot|help|groupset|notify|webme|mybot|web|tagme|status|bots|add|control|players|log)(?:\s+(.*))?$/i.exec(p.body.trim());
     if (!match || !JID.test(sender)) return true;
     const cmd = match[1].toLowerCase();
     const id = member?.id || sender;
     expire(messages);
     expire(cooldowns);
-    if (messages.has(p.id)) return true;
+    if (messages.has(p.id) || (ops && !ops.run('INSERT OR IGNORE INTO webhook_ids VALUES(?,?)',p.id,Date.now()).changes)) return true;
     messages.set(p.id, { exp: Date.now() + TTL });
-    if (cmd !== 'notify') {
+    if (cmd !== 'notify' && !(cmd==='elybot' && /^(stop|land)( |$)/i.test(match[2]||''))) {
       const key = id + ':' + cmd;
       if (cooldowns.has(key)) return true;
       cooldowns.set(key, { exp: Date.now() + 1500 });
@@ -355,7 +380,8 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
           '*BotMC | Command WhatsApp*',
           'b!register — Cek registrasi nomor',
           'b!notify death <player> — Pantau kematian player',
-          'b!notify online <player> — Pantau saat player masuk tablist',
+          'b!notify player online <player> [off] — Masuk dan keluar',
+          'b!notify list • b!elybot help',
           'Tambahkan off untuk mematikan pantauan player.',
           'b!web, b!webme, b!mybot — Buka dashboard atau My Bot',
           'b!status, b!bots, b!add, b!players, b!log',
@@ -371,17 +397,11 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
           reply = 'Grup ini disimpan sebagai tujuan Death Notify.';
         }
       } else if (cmd === 'notify') {
-        const [, input, mode, extra] = (match[2] || '').trim().split(/\s+/);
-        const player = input?.replace(/\\_/g, '_');
-        if (!['death', 'online'].includes(arg) || !player || extra || (mode && mode.toLowerCase() !== 'off')) {
-          reply = 'Gunakan b!notify <death|online> <player> [off]';
-        } else {
-          const on = !mode;
-          const changed = setNotifyPlayer(member, arg, player, on);
-          const title = arg === 'death' ? 'Death Notify' : 'Online Notify';
-          const state = on ? 'aktif' : 'nonaktif';
-          reply = title + ' untuk ' + player + (changed ? ' sekarang ' : ' sudah ') + state + '.';
-        }
+        reply = subscriptions.command(member,match[2]||'');
+        if(group && from!==deathGroup())replyTo=sender;
+      } else if (cmd === 'elybot') {
+        if(group && from!==deathGroup())return true;
+        reply = manager.ely.command(actor,match[2]||'help');
       } else if (cmd === 'web') {
         reply = [
           '*BotMC | Dashboard publik*',
@@ -449,10 +469,10 @@ function createMembers({ cfg, manager, notify, saveConfig }) {
     return true;
   }
 
-  return { settings, deathSettings, updateDeath, notifyPlayer,
+  return { settings, subscriptions, deathGroup, setNotifyPlayer, deathSettings, updateDeath, notifyPlayer,
     setOnlinePlayers: getPlayers => { onlinePlayers = getPlayers; },
     account, owns, list, automation, notifyFailure, lobbyMacro, passwordFor, redeem, updateAccount, add, resetBotPassword, control, webhook };
 }
 
-module.exports = { createMembers, whatsappSender };
+module.exports = { createMembers, whatsappSender, GROUP };
 

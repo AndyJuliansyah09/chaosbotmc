@@ -265,7 +265,8 @@ const renderServerHome = (() => {
       };
     }
     const status = byId('gokilStatus');
-    status.textContent = data.online ? 'Online · dipantau bot' : 'Pemantauan tidak aktif';
+    status.textContent = data.summary || (data.online ? 'Online · dipantau bot' : 'Pemantauan tidak aktif');
+    if(data.worlds) status.textContent += ' · Survival '+(data.worlds.survival||'belum dipantau')+' · Resource '+(data.worlds.resource||'belum dipantau');
     status.dataset.online = String(data.online === true && !data.stale);
     byId('playerCount').textContent = data.count == null ? '—' : data.count + ' terpantau';
     const roster = byId('homeRoster');

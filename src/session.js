@@ -58,6 +58,7 @@ class Session {
     if (inst.cfg.owner && this.automation.eat!==null) {
       this.macroAutoEat={owner:inst.cfg.owner,enabled:this.automation.eat,food:this.automation.hunger};
     }
+    if(inst.cfg.ely){this.hit=null;this.fishingEnabled=false;this.macroAutoEat=undefined;}
     this.booted = false;
     this.manual = false;
     this.authSent = false;
@@ -71,12 +72,14 @@ class Session {
     if (cfg.auth === 'disabled') throw new Error('Metode login ini dinonaktifkan.');
     const microsoft = cfg.auth === 'microsoft';
     const target = { host: server.host, port: server.port };
-    if (microsoft) tcpDns(null, target);
+    if(cfg.proxy!=null)target.connect=require('./ely-proxy').proxyConnector(this,server,cfg.proxy);
+    else if (microsoft) tcpDns(null, target);
     const bot = (this.bot = mineflayer.createBot({
       host: server.host,
       port: server.port,
       username: microsoft ? cfg.authId : cfg.username,
       auth: cfg.auth,
+      ...(cfg.proxy!=null&&!microsoft?{connect:target.connect}:{}),
       ...(microsoft ? {
         profilesFolder: accountCache(cfg, () => !this.dead, this.inst.refreshMinecraftToken),
         connect: (client) => {
@@ -117,8 +120,11 @@ class Session {
         this.inst.setState('connecting');
       });
     }
+    require('./observers').bindWorld(this);
+    this.inst.env.observers?.attach(this.inst,bot);
+    if(cfg.ely)this.inst.env.ely?.bind(this);
     attachResourceIcons(bot, this);
-    observeBase(this);
+    if(!cfg.ely)observeBase(this);
     bot.on('message', (component, pos) => {
       if (this.dead || pos === 'game_info') return;
       const styledComponent = component.unsigned || component;
@@ -202,7 +208,9 @@ class Session {
     }
     this.tab = attachTab(bot, this.inst.ctx);
 
-    this.sendServerLogin();
+    if(cfg.ely && ['survival','resource','spawn'].includes(this.worldName) && !this.automation.paused) {
+      this.destination=null; this.stayInLobby=false; this.lobbyNodes.clear();this.delay=0;
+    } else this.sendServerLogin();
     if (this.delay) await sleep(this.delay * 1000);
     if (this.dead) return;
 
@@ -226,7 +234,7 @@ class Session {
         destination: this.destination,
         hotbar, requireWorld,
         slot: nodes.get('Click slot')?.slot ?? cfg.lobby.slot,
-        expectItem: cfg.fishing ? 'fishing_rod' : null,
+        expectItem: this.fishingEnabled ? 'fishing_rod' : null,
         debug: !!cfg.debug,
         log: (...a) => this.log(...a),
         dead: () => this.dead || this.manual || this.automation.paused,
@@ -256,7 +264,7 @@ class Session {
     }
     if (this.dead) return;
     if (this.stayInLobby) { this.hit=null; this.fishingEnabled=false; }
-    if (cfg.watch) this.watch = attachWatch(bot, this.inst.ctx);
+    if (cfg.watch && !cfg.ely) this.watch = attachWatch(bot, this.inst.ctx);
     this.booted = true;
     this.inst.refreshMinecraftToken = false;
     this.inst.lastError = '';
@@ -295,6 +303,7 @@ class Session {
   }
 
   async setManual(on) {
+    if(on && this.inst?.cfg?.ely)throw Error('ElyBot mengendalikan penerbangan');
     this.manual = on;
     if (on) {
       const stopped = this.stopMacros?.();
@@ -307,6 +316,7 @@ class Session {
 
   destroy(reason) {
     if (this.dead) return;
+    if(this.inst.cfg.ely)this.inst.env.ely?.detach(this);
     this.dead = true;
     this.deviceCode=null;
     this.deviceOwner=null;

@@ -163,7 +163,7 @@ function attachControls(socket, session, valid, itemIcon) {
   bot.on('forcedMove', recoverPosition);
 
   socket.on('control:take', async () => {
-    if (!valid() || state !== 'off' || session.manual) return;
+    if (!valid() || state !== 'off' || session.inst?.cfg?.ely || session.manual) return;
     state = 'starting';
     cancelled = false;
     try {

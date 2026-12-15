@@ -31,6 +31,7 @@ h2, h3 { margin-top: 0 }
 </style>
 <link rel="stylesheet" href="/assets/glass.css">
 <link rel="stylesheet" href="/assets/member-macros.css">
+<link rel="stylesheet" href="/assets/utility.css">
 <body class="member">
 <header>
   <h1 id="title">BotMC</h1>
@@ -68,6 +69,7 @@ h2, h3 { margin-top: 0 }
       <label>ID WhatsApp <input name="id" placeholder="628123456789@c.us" required></label>
       <label><input name="enabled" type="checkbox" checked> Aktif</label>
       <label><input name="premium" type="checkbox"> Premium</label>
+      <label>Alias WA terverifikasi, pisahkan dengan koma <input name="aliases" placeholder="123456789@lid"></label>
       <label><input name="whatsappAdmin" type="checkbox"> Admin grup Death Notify</label>
       <button>Simpan member</button>
     </form>
@@ -120,10 +122,11 @@ h2, h3 { margin-top: 0 }
     </div>
     <div class="utility-grid">
       <button id="deathNotifyOpen" type="button" aria-expanded="false" aria-controls="deathNotifyPanel">Death Notify</button>
-      <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
-      <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
-      <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
+      <button type="button" data-tool="presence">Player Notify</button>
+      <button type="button" data-tool="ely">ElyBot</button>
+      <button type="button" data-tool="delivery">Riwayat notifikasi</button>
     </div>
+    <div id="flightTools" hidden></div>
     <div id="deathNotifyPanel" hidden>
       <p id="deathNotifyStatus" role="status"></p>
       <form id="deathNotifyAdd" hidden>
@@ -183,6 +186,7 @@ h2, h3 { margin-top: 0 }
   </a>
 </nav>
 <script src="/assets/member-route.js"></script>
+<script src="/assets/utility.js"></script>
 <script src="/assets/home.js"></script>
 <script src="/assets/minecraft-chat.js?v=3"></script>
 <script src="/assets/member-chat.js"></script>
@@ -429,6 +433,7 @@ async function refresh() {
     button.onclick = () => {
       const fields = byId('accountForm').elements;
       fields.id.value = account.id;
+      fields.aliases.value = (account.aliases || []).join(', ');
       fields.enabled.checked = account.enabled !== false;
       fields.premium.checked = !!account.premium;
       fields.whatsappAdmin.checked = !!account.whatsappAdmin;
@@ -439,7 +444,7 @@ async function refresh() {
     catch (error) { feedback(error.message); }
     return;
   }
-  const signature = JSON.stringify(data.bots.map(({ name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode, modules }) => [name, state, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode, modules]));
+  const signature = JSON.stringify(data.bots.map(({ name, state, ely, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode, modules }) => [name, state, ely, fishing, owner, auth, username, health, food, panel, caught, lastError, deviceCode, modules]));
   if (signature === lastBots) return;
   lastBots = signature;
   const bots = byId('bots');
@@ -490,11 +495,12 @@ async function refresh() {
       finally { remove.disabled = false; }
     };
     const active = connected.has(bot.state) || ['connecting','reconnecting','microsoft'].includes(bot.state);
-    if (!admin && hasPanel && bot.modules) BotModules.render(left,bot);
+    if(bot.ely)append(actions,'span','ElyBot · kelola di Utility');
+    else if (!admin && hasPanel && bot.modules) BotModules.render(left,bot);
     else if (admin && bot.canLinkMicrosoft) BotModules.renderMicrosoft(left,bot);
     const choices = active ? [['stop', 'Jeda'], ['restart', 'Restart']] : bot.auth !== 'disabled' ? [['start', 'Sambungkan']] : [];
     if (active && (admin || !bot.modules)) choices.push([bot.fishing ? 'fish-off' : 'fish-on', bot.fishing ? 'Jeda pancing' : 'Mulai pancing']);
-    for (const [action, label] of choices) {
+    for (const [action, label] of choices.filter(([k])=>!bot.ely||['start','stop'].includes(k))) {
       const button = append(actions, 'button', label);
       if (action === 'start') button.className = 'primary';
       button.onclick = async () => {
@@ -577,6 +583,7 @@ async function logout() {
   catch (error) { feedback(error.message); }
 }
 byId('logout').onclick = byId('profileLogout').onclick = logout;
+window.setupUtility(api);
 const deathPanel = byId('deathNotifyPanel');
 const deathOpen = byId('deathNotifyOpen');
 const deathSwitch = byId('deathNotifySwitch');
@@ -584,7 +591,7 @@ const deathApi = '/api/member/death-notify';
 
 function renderDeathNotify(data) {
   byId('deathNotifyStatus').textContent = (data.enabled ? 'Aktif' : 'Nonaktif') +
-    (data.configured ? '' : ' · Grup tujuan belum diatur');
+    (data.configured ? data.ready===false?' · Menunggu pengamat atau WAHA':' · Grup tersimpan' : ' · Grup tujuan belum diatur') + ' · '+data.selected.length+' langganan kamu';
   if (deathSwitch) {
     deathSwitch.hidden = false;
     deathSwitch.textContent = data.enabled ? 'Matikan Death Notify' : 'Hidupkan Death Notify';
